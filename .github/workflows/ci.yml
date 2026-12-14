@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install Linux display dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          sudo env PATH="$PATH" npx playwright install-deps chromium
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run build
+      - name: Electron E2E (Linux, Xvfb)
+        if: runner.os == 'Linux'
+        env:
+          ELECTRON_DISABLE_SANDBOX: '1'
+          SKILLSHELF_E2E_NO_SANDBOX: '1'
+        run: xvfb-run -a --server-args="-screen 0 1600x1000x24" npx playwright test
+      - name: Electron E2E (Windows)
+        if: runner.os == 'Windows'
+        run: npx playwright test
+
+  package:
+    name: Package (${{ matrix.os }})
+    needs: verify
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            build: npm run dist:win
+          - os: ubuntu-latest
+            build: npm run dist:linux
+          - os: macos-latest
+            build: npm run dist:mac
+    runs-on: ${{ matrix.os }}
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build installer / package
+        run: ${{ matrix.build }}
+      - name: Upload package artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SkillShelf-${{ runner.os }}
+          path: |
+            release/*.exe
+            release/*.exe.blockmap
+            release/*.AppImage
+            release/*.dmg
+            release/*.zip
+          if-no-files-found: error
+          retention-days: 14
