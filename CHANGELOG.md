@@ -9,7 +9,7 @@
 ### 新增
 
 - **技能库存**：本地默认目录 `~/Skills` 与自定义发现目录的自动发现；`SKILL.md` frontmatter 校验、名称约束、Manifest 哈希、重复副本与无效技能诊断；自动发现 Agent 根目录中的本地技能并原位置自动纳管（保留可用链接）；识别既有链接。
-- **激活模型**：`技能 × Agent × 作用域` 关系；全局 / 工作区独立作用域与全局继承；书签式一步启停；多根 Agent（DSH）支持；原子目录链接（Windows junction / 其他平台 symlink）；回读验证后的 `active | inactive | partial | broken | blocked` 结果；内存撤销（最近 20 步）。
+- **激活模型**：`技能 × Agent × 作用域` 关系；全局 / 工作区独立作用域与全局继承；书签式一步启停；多根 Agent（DSH）支持；原子目录链接（Windows junction / 其他平台 symlink）；回读验证后的 `active | inactive | partial | broken | blocked` 结果；toast 回执说明实际写入/移除位置与生效时机；内存撤销（最近 20 步）。
 - **有效状态与检查器**：按真实根目录推导 `available | shadowed | blocked | inconsistent | not-visible` 及 `via`；激活矩阵；调用策略只读元数据；异常项与处理动作；路径/诊断的渐进披露。
 - **工作区与 Agent**：工作区注册/移除（仅清理本应用创建的投影，保留既有链接、本体与未纳管文件）；自定义 Agent 声明（全局目录 + 工作区相对目录，`unverified`）；工作区移除的影响面说明与确认。
 - **远端来源**：GitHub 引用（仓库、分支、标签/commit、子树）解析；系统 Git mirror 缓存；预览、按 commit 固定安装、追加安装、冲突阻止；默认启动时/每 30 分钟（可配 5–1440 分钟）刷新与手动刷新；每个来源的刷新回执。

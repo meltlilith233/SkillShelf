@@ -28,6 +28,10 @@ test('first run shows the real local inventory and enables a skill in one step',
   await bookmark.click();
   await expect(page.getByRole('button', { name: /Claude · quiet-notes：已启用并验证生效/ })).toBeVisible();
   await expect(page.getByText(/已为 Claude Code 在全局启用/)).toBeVisible();
+  // The receipt states the actual location written and the declared effective time.
+  const receipt = page.locator('[data-sonner-toast]').last();
+  await expect(receipt).toContainText('~/.claude/skills/quiet-notes');
+  await expect(receipt).toContainText('生效：新会话启动时');
 
   // The link must really exist on disk between the isolated home and the managed Home.
   const target = path.join(env.home, '.claude', 'skills', 'quiet-notes');

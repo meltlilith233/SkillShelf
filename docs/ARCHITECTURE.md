@@ -134,6 +134,8 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 
 `ActivationResult.outcome` 为 `active | inactive | partial | broken | blocked`；`verified` 只在完全成功（active/inactive）时为 true。撤销令牌只对实际变更生成，保存在内存（最多 20 条），执行反向操作且不再生成新令牌；重启失效。启停/撤销的 UI toast 一律使用结果消息。
 
+激活 toast 的描述同时给出上下文（技能 · Agent · 作用域）、回读后 relation targets 的实际 `displayPath`（启用为「写入 …」，停用为「移除 …」）以及 Agent 声明的 `effectiveWhen`，让用户在一步操作后可以直接读到影响面和生效时机。
+
 ### 有效状态（Effective）
 
 - 由 `computeEffective` 在每个 context（全局或某工作区）真实扫描 Agent 根目录；先看项目根，再看全局根（按 rank 合并）。

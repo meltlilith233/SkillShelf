@@ -269,6 +269,11 @@ export default function App() {
     async (input: ActivationRequest): Promise<ActivationResult | null> => {
       const key = activationKey(input.skillId, input.agentId, input.scopeKey);
       setPendingActivations((prev) => new Set(prev).add(key));
+      const before = snapshotRef.current;
+      const previousRelation = before?.activations.find(
+        (item) =>
+          item.skillId === input.skillId && item.agentId === input.agentId && item.scopeKey === input.scopeKey,
+      );
       try {
         const result = await api.setActivation(input);
         adopt(result.snapshot);
@@ -276,6 +281,11 @@ export default function App() {
         const current = snapshotRef.current;
         const agent = current?.agents.find((item) => item.id === input.agentId);
         const skill = current?.skills.find((item) => item.id === input.skillId);
+        const relation =
+          current?.activations.find(
+            (item) =>
+              item.skillId === input.skillId && item.agentId === input.agentId && item.scopeKey === input.scopeKey,
+          ) ?? previousRelation;
         const scopeName =
           input.scopeKey === 'global'
             ? '全局'
@@ -285,9 +295,19 @@ export default function App() {
         }「${skill?.name ?? '技能'}」`;
         const title = result.message?.trim() || fallback;
         const context = `${skill?.name ?? '技能'} · ${agent?.name ?? 'Agent'} · ${scopeName}`;
+        // Blast-radius receipt: say where the link was written/removed and when
+        // the Agent is expected to pick the change up, using the verified view.
+        const targetPaths = [...new Set((relation?.targets ?? []).map((target) => target.displayPath))];
+        const description = [
+          context,
+          targetPaths.length > 0 ? `${input.enabled ? '写入' : '移除'} ${targetPaths.join('、')}` : null,
+          agent?.effectiveWhen ? `生效：${agent.effectiveWhen}` : null,
+        ]
+          .filter((part): part is string => Boolean(part))
+          .join(' · ');
         const undoToken = result.undoToken;
         const options = {
-          description: context,
+          description,
           duration: 8000,
           ...(undoToken
             ? {

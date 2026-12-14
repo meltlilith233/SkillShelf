@@ -54,7 +54,7 @@ npm run verify:packaged             # 隔离沙箱冒烟 release/win-unpacked/Sk
 ## UI 约定
 
 - 读 `src/shared/contracts.ts` 与 `src/renderer/src/lib/derive.ts` 再改 UI。状态来自快照/结果；不要另建布尔真相或乐观宣告成功。
-- 常规启停一步完成 + toast 撤销；破坏性操作（采用上游、移除来源/工作区/自定义 Agent/本地目录）用 `ConfirmDialog`，写清影响面。异常由 issue.actions 驱动；`adopt-upstream` 一律走确认框。
+- 常规启停一步完成 + toast 撤销；toast 描述包含实际写入/移除的路径与 Agent 声明的生效时机（来自回读后的 relation targets）。破坏性操作（采用上游、移除来源/工作区/自定义 Agent/本地目录）用 `ConfirmDialog`，写清影响面。异常由 issue.actions 驱动；`adopt-upstream` 一律走确认框。
 - 保留 80 行阈值：≤80 用普通 `<ul>`（测试/截图依赖 `.skill-row` 数量）；>80 走 `@tanstack/react-virtual`（`large-shelf.spec.ts` 守门）。改行结构、`scrollMargin`、`data-index` 或估算行高必须同时跑 `large-shelf.spec.ts`、`npm run benchmark`，并更新 `docs/PERFORMANCE.md` 的日期/数字。
 - 视觉：Quiet Library（暖纸/墨色/克制赤陶、衬线标题 + 精炼 sans、自托管字体、既有 CSS token）。不要引入 Tailwind/新 UI 框架或远程字体；保持浅/深色、焦点可见、Esc 焦点归还、`prefers-reduced-motion`、窄窗（<1250px）抽屉。
 - 截图由 `npm run screenshots` 生成（1440×900，真实数据和 Git 夹具）；改主要界面/文案后重拍；`docs/screenshots/*.png` 是 README 的交付资产。
