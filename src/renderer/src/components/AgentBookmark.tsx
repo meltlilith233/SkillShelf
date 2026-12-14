@@ -1,0 +1,122 @@
+import { Bookmark, TriangleAlert } from 'lucide-react';
+import type { AgentView } from '@shared/contracts';
+import { cn } from '../lib/cn';
+import type { BookmarkState } from '../lib/derive';
+import { agentShortName } from '../lib/derive';
+import { Tip } from './Tooltip';
+import { Spinner } from './ui';
+
+interface AgentBookmarkProps {
+  agent: AgentView;
+  skillName: string;
+  scopeName: string;
+  state: BookmarkState;
+  pending: boolean;
+  onActivate: () => void;
+}
+
+/**
+ * Bookmark-shaped Agent switch. Its look is derived only from the recorded
+ * relation + effective state: on (ink green), partial (amber), inherited
+ * ("全局" tag), anomaly (amber warning), native-visible, or off (dashed).
+ */
+export function AgentBookmark({ agent, skillName, scopeName, state, pending, onActivate }: AgentBookmarkProps) {
+  const short = agentShortName(agent);
+  const toggleable = state.kind === 'on' || state.kind === 'off';
+  const warning = state.kind === 'anomaly' || state.kind === 'blocked' || Boolean(state.warning);
+
+  let variant: string;
+  switch (state.kind) {
+    case 'on':
+      variant = state.health === 'partial' || state.warning ? 'partial' : 'on';
+      break;
+    case 'inherited':
+      variant = state.warning || state.health === 'partial' ? 'inherited-warning' : 'inherited';
+      break;
+    default:
+      variant = state.kind;
+  }
+
+  let actionLabel: string;
+  let tooltip: string;
+  switch (state.kind) {
+    case 'on':
+      actionLabel = state.warning ? '已启用，但未完全生效。点击停用' : '已启用并验证生效。点击停用';
+      tooltip = state.warning
+        ? `${short}：已在「${scopeName}」启用，但未完全生效。${state.warning} 点击停用并移除记录。`
+        : `${short}：已在「${scopeName}」启用，并已验证生效。点击停用。`;
+      break;
+    case 'inherited':
+      actionLabel = state.warning
+        ? '继承全局启用，但在此作用域未完全生效。点击前往全局作用域'
+        : '继承全局启用。点击前往全局作用域';
+      tooltip = state.warning
+        ? `继承自全局启用，但未完全生效：${state.warning} 全局启用覆盖所有工作区，不能在这里单独停用。点击切到全局作用域。`
+        : '继承自全局启用。全局启用覆盖所有工作区，不能在这里单独停用；点击切到全局作用域。';
+      break;
+    case 'anomaly':
+      actionLabel = `激活异常（${state.health === 'blocked' ? '被阻塞' : '投影损坏'}）。打开检查器查看`;
+      tooltip = `${short}：${state.health === 'blocked' ? '激活被阻塞' : '投影损坏'}${
+        state.relation?.message ? ` — ${state.relation.message}` : ''
+      }。点击打开检查器，查看处理方式。`;
+      break;
+    case 'native':
+      actionLabel = '原生可见，尚无激活记录。打开检查器查看';
+      tooltip = `${short}：在 Agent 目录中原已可见，尚无 SkillShelf 激活记录。点击打开检查器查看。`;
+      break;
+    case 'blocked':
+      actionLabel = '目标位置被占用。打开检查器查看';
+      tooltip = `${short}：目标位置被占用，投影无法就位。点击打开检查器查看说明。`;
+      break;
+    default:
+      actionLabel = `未启用。点击在「${scopeName}」启用`;
+      tooltip = `${short}：未在「${scopeName}」启用。点击直接启用，操作可撤销。`;
+  }
+
+  const ariaLabel = `${short} · ${skillName}：${actionLabel}`;
+  const showGlobalTag = state.kind === 'inherited' || ((state.kind === 'anomaly' || state.kind === 'blocked') && state.via === 'global');
+  const showNativeTag = state.kind === 'native';
+  const fillIcon = state.kind === 'on' || state.kind === 'inherited';
+
+  return (
+    <Tip
+      content={
+        <span>
+          {tooltip}
+          {state.kind === 'native' && state.effective?.winner?.displayPath ? (
+            <>
+              <br />
+              <span className="tip__muted">{state.effective.winner.displayPath}</span>
+            </>
+          ) : null}
+        </span>
+      }
+    >
+      <button
+        type="button"
+        className={cn('bookmark', `bookmark--${variant}`, pending && 'is-pending')}
+        aria-label={ariaLabel}
+        aria-pressed={toggleable ? state.kind === 'on' : undefined}
+        aria-busy={pending || undefined}
+        disabled={pending}
+        onClick={onActivate}
+      >
+        {pending ? (
+          <Spinner size={11} className="bookmark__spinner" />
+        ) : (
+          <Bookmark
+            size={12.5}
+            strokeWidth={1.7}
+            fill={fillIcon ? 'currentColor' : 'none'}
+            aria-hidden="true"
+            className="bookmark__glyph"
+          />
+        )}
+        <span className="bookmark__label">{short}</span>
+        {showGlobalTag ? <span className="bookmark__scope">全局</span> : null}
+        {showNativeTag ? <span className="bookmark__scope bookmark__scope--native">原生</span> : null}
+        {warning ? <TriangleAlert size={11} strokeWidth={2} aria-hidden="true" className="bookmark__warn" /> : null}
+      </button>
+    </Tip>
+  );
+}

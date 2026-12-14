@@ -1,0 +1,38 @@
+import { expect, type Page } from '@playwright/test';
+
+function exact(value: string): RegExp {
+  return new RegExp(`^${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
+}
+
+export function skillRow(page: Page, name: string) {
+  return page.locator('.skill-row').filter({
+    has: page.locator('.skill-row__name', { hasText: exact(name) }),
+  });
+}
+
+export async function openNav(page: Page, label: string): Promise<void> {
+  await page
+    .locator('.nav-item')
+    .filter({ has: page.locator('.nav-item__label', { hasText: exact(label) }) })
+    .click();
+  await expect(page.locator('.app-main .display-title')).toBeVisible();
+}
+
+export async function selectScope(page: Page, label: string): Promise<void> {
+  await page
+    .locator('.scope-item')
+    .filter({ has: page.locator('.scope-item__name', { hasText: exact(label) }) })
+    .click();
+  await expect(page.locator('.display-title')).toBeVisible();
+}
+
+export async function addWorkspace(page: Page, workspacePath: string, name: string): Promise<void> {
+  await page.locator('.scope-add').click();
+  const dialog = page.getByRole('dialog', { name: '添加工作区' });
+  await expect(dialog).toBeVisible();
+  await dialog.locator('#workspace-path').fill(workspacePath);
+  await dialog.locator('#workspace-name').fill(name);
+  await dialog.getByRole('button', { name: '添加工作区', exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator('.display-title')).toHaveText(name);
+}

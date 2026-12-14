@@ -1,0 +1,236 @@
+/* ==========================================================================
+   Command palette · cmdk + Radix Dialog
+   ========================================================================== */
+
+.command-overlay {
+  background: var(--scrim);
+  backdrop-filter: blur(3px);
+}
+
+.command-dialog {
+  position: fixed;
+  top: 14vh;
+  left: 50%;
+  z-index: 72;
+  width: min(calc(100vw - 48px), 620px);
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 15px;
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+  transform: translateX(-50%);
+  animation: ss-command-in 0.18s var(--ease);
+  outline: none;
+}
+
+@keyframes ss-command-in {
+  from {
+    opacity: 0;
+    transform: translateX(-50%) translateY(-6px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+}
+
+.command {
+  display: flex;
+  flex-direction: column;
+  max-height: min(72vh, 640px);
+}
+
+.command__input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.command__search-icon {
+  flex: none;
+  color: var(--ink-3);
+}
+
+.command__input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.command__input::placeholder {
+  color: var(--ink-3);
+  opacity: 1;
+}
+
+.command__list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px 8px 8px;
+  scroll-padding-top: 6px;
+}
+
+.command [cmdk-group-heading] {
+  padding: 10px 10px 5px;
+  font-family: var(--font-sans);
+  font-size: 9.5px;
+  font-weight: 750;
+  letter-spacing: 0.15em;
+  line-height: 1.5;
+  color: var(--ink-3);
+  user-select: none;
+}
+
+.command [cmdk-group] + [cmdk-group] {
+  margin-top: 2px;
+}
+
+.command-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 1.4;
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+  transition: background-color 90ms ease;
+}
+
+.command-item[data-selected='true'] {
+  background: var(--surface-3);
+  color: var(--ink);
+}
+
+.command-item[data-selected='true'] .command-item__icon {
+  color: var(--accent);
+}
+
+.command-item__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--ink-3);
+}
+
+.command-item__label {
+  flex: none;
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.command-item__meta {
+  flex: 1;
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-size: 10.5px;
+  color: var(--ink-3);
+}
+
+.command-item__meta--desc {
+  margin-left: 0;
+  text-align: left;
+}
+
+.command-item__current {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.command-item .origin-tag {
+  flex: none;
+}
+
+.command__empty {
+  padding: 32px 16px 26px;
+  text-align: center;
+  color: var(--ink-3);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.command__empty p {
+  margin-bottom: 4px;
+  font-family: var(--font-serif);
+  font-size: 19px;
+  font-weight: 580;
+  color: var(--ink-2);
+}
+
+.command__footer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 13px;
+  flex: none;
+  padding: 9px 14px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface-2);
+  font-size: 10px;
+  color: var(--ink-3);
+}
+
+.command__hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+}
+
+.command__hint .kbd {
+  height: 18px;
+  min-width: 17px;
+  padding: 0 4px;
+  font-size: 9px;
+  border-radius: 4px;
+}
+
+.command__footer-note {
+  margin-left: auto;
+  opacity: 0.9;
+}
+
+@media (max-width: 1140px) {
+  .command__footer-note {
+    display: none;
+  }
+}
+
+@media (max-height: 700px) {
+  .command-dialog {
+    top: 8vh;
+  }
+
+  .command {
+    max-height: 78vh;
+  }
+}

@@ -1,0 +1,59 @@
+appId: com.skillshelf.app
+productName: SkillShelf
+copyright: Copyright © 2026 SkillShelf contributors
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - out/**/*
+  - package.json
+
+extraResources:
+  - from: resources
+    to: resources
+    filter:
+      - "**/*"
+
+asar: true
+npmRebuild: false
+
+win:
+  icon: build/icon.ico
+  target:
+    - target: nsis
+      arch:
+        - x64
+  artifactName: SkillShelf-Setup-${version}.${ext}
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: SkillShelf
+  uninstallDisplayName: SkillShelf ${version}
+  deleteAppDataOnUninstall: false
+
+mac:
+  icon: build/icon.icns
+  category: public.app-category.productivity
+  target:
+    - target: dmg
+    - target: zip
+  artifactName: SkillShelf-${version}-${arch}.${ext}
+
+linux:
+  icon: build/icons
+  category: Utility
+  executableName: skillshelf
+  synopsis: A calm, local-first control plane for multi-agent skills
+  description: SkillShelf is a quiet, local-first control plane for skills used across multiple coding agents.
+  target:
+    - target: AppImage
+      arch:
+        - x64
+  artifactName: SkillShelf-${version}-${arch}.${ext}

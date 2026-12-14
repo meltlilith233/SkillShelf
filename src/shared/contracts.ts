@@ -1,0 +1,613 @@
+/**
+ * Shared contract between the Electron main process, preload bridge and renderer.
+ *
+ * This module must stay free of Node.js and Electron imports so that it can be
+ * consumed by both sides of the context bridge.
+ */
+
+export type Platform = 'win32' | 'darwin' | 'linux';
+export type ThemeSetting = 'system' | 'light' | 'dark';
+export type Origin = 'remote' | 'local';
+export type VerificationLevel = 'verified' | 'convention' | 'unverified';
+
+export type ErrorCode =
+  | 'VALIDATION'
+  | 'NOT_FOUND'
+  | 'CONFLICT'
+  | 'UNDO_EXPIRED'
+  | 'LOCAL_CHANGES_PRESENT'
+  | 'GIT_NOT_FOUND'
+  | 'GIT_AUTH'
+  | 'GIT_NETWORK'
+  | 'GIT_INVALID_REF'
+  | 'GIT_FAILED'
+  | 'FS_ERROR'
+  | 'INTERNAL';
+
+export interface IpcError {
+  code: ErrorCode;
+  message: string;
+  details?: Record<string, unknown>;
+}
+
+export type IpcResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: IpcError };
+
+/* -------------------------------------------------------------------------- */
+/* Workspaces, agents and settings                                            */
+/* -------------------------------------------------------------------------- */
+
+export interface Workspace {
+  id: string;
+  name: string;
+  path: string;
+  displayPath: string;
+  createdAt: string;
+}
+
+export interface RootInfo {
+  /** Short human label, e.g. "用户级主根目录". */
+  label: string;
+  /** Portable display form, e.g. "~/.claude/skills" or "<workspace>/.claude/skills". */
+  template: string;
+  /** Lower rank wins when an Agent reads several roots. */
+  rank: number;
+  /** Whether SkillShelf materializes activations into this root. */
+  materialize: boolean;
+}
+
+export interface AgentView {
+  id: string;
+  name: string;
+  description: string;
+  builtin: boolean;
+  /** Built-in agents are targetable only when detected; custom agents are always targetable. */
+  detected: boolean;
+  verification: VerificationLevel;
+  effectiveWhen: string;
+  materialization: 'junction' | 'symlink';
+  globalRoots: RootInfo[];
+  projectRoots: RootInfo[];
+  custom?: {
+    globalDir: string;
+    projectSubdir: string;
+  };
+}
+
+export interface SettingsView {
+  refreshIntervalMinutes: number;
+  closeToTray: boolean;
+  theme: ThemeSetting;
+}
+
+export interface LocalDirView {
+  path: string;
+  displayPath: string;
+  isDefault: boolean;
+  exists: boolean;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Skills                                                                      */
+/* -------------------------------------------------------------------------- */
+
+export type SkillStatus =
+  | 'ready'
+  | 'drifted'
+  | 'conflict'
+  | 'update-failed'
+  | 'upstream-removed'
+  | 'local-retained';
+
+export interface InvocationPolicyView {
+  /** Invocation policy is metadata only; it is never changed by SkillShelf. */
+  readOnly: true;
+  modelInvocable: boolean | null;
+  userInvocable: boolean | null;
+  note: string;
+}
+
+export interface RemoteInfo {
+  sourceId: string;
+  label: string;
+  refLabel: string;
+  subPath: string | null;
+  commit: string;
+  commitShort: string;
+}
+
+export interface DuplicatePath {
+  path: string;
+  displayPath: string;
+}
+
+export interface SkillView {
+  id: string;
+  name: string;
+  description: string;
+  origin: Origin;
+  homePath: string;
+  homeDisplayPath: string;
+  remote?: RemoteInfo;
+  status: SkillStatus;
+  statusLabel: string;
+  statusDetail?: string;
+  updatedAt: string;
+  invocation: InvocationPolicyView;
+  duplicates: DuplicatePath[];
+}
+
+/* -------------------------------------------------------------------------- */
+/* Activation and effective state                                              */
+/* -------------------------------------------------------------------------- */
+
+/** `'global'` or a workspace id. */
+export type ScopeKey = string;
+
+export type ActivationHealth = 'active' | 'partial' | 'broken' | 'blocked';
+export type ActivationTargetStatus = 'active' | 'missing' | 'blocked';
+
+export interface ActivationTargetView {
+  path: string;
+  displayPath: string;
+  rootPath: string;
+  rootLabel: string;
+  rootScope: 'global' | 'workspace';
+  workspaceId: string | null;
+  createdBy: 'app' | 'existing';
+  status: ActivationTargetStatus;
+  message?: string;
+}
+
+/**
+ * One verified activation relation: (skill × agent × scope). Multiple physical
+ * targets are possible when pre-existing links were discovered in multi-root
+ * Agents such as DSH.
+ */
+export interface ActivationView {
+  id: string;
+  skillId: string;
+  agentId: string;
+  scopeKey: ScopeKey;
+  status: ActivationHealth;
+  message: string;
+  targets: ActivationTargetView[];
+  createdAt: string;
+}
+
+export type PresenceKind =
+  | 'projection'
+  | 'native'
+  | 'unmanaged-skill'
+  | 'blocker'
+  | 'broken-link';
+
+export interface EffectivePresence {
+  kind: PresenceKind;
+  path: string;
+  displayPath: string;
+  rootPath: string;
+  rootTemplate: string;
+  rootLabel: string;
+  rootScope: 'global' | 'workspace';
+  workspaceId: string | null;
+  rank: number;
+  matchesHome: boolean;
+  occupantName?: string;
+  detail?: string;
+}
+
+export type EffectiveStatus =
+  | 'available'
+  | 'shadowed'
+  | 'blocked'
+  | 'inconsistent'
+  | 'not-visible';
+
+export type EffectiveVia = 'global' | 'workspace' | 'native' | 'other' | 'none';
+
+/**
+ * Evaluated for a context: `scopeKey === 'global'` reads only user-level roots;
+ * a workspace context reads that workspace's project roots followed by global
+ * roots, in each Agent's declared rank order.
+ */
+export interface EffectiveCell {
+  visible: boolean;
+  status: EffectiveStatus;
+  via: EffectiveVia;
+  winner?: EffectivePresence;
+  shadowedBy?: EffectivePresence;
+  presences: EffectivePresence[];
+  note: string;
+}
+
+export type EffectiveIndex = Record<
+  string,
+  Record<string, Record<string, EffectiveCell>>
+>;
+
+export type ActivationOutcome =
+  | 'active'
+  | 'inactive'
+  | 'partial'
+  | 'broken'
+  | 'blocked';
+
+export interface ActivationRequest {
+  skillId: string;
+  agentId: string;
+  scopeKey: ScopeKey;
+  enabled: boolean;
+}
+
+export interface ActivationResult {
+  verified: boolean;
+  outcome: ActivationOutcome;
+  message: string;
+  snapshot: Snapshot;
+  undoToken?: string;
+}
+
+export interface UndoRequest {
+  undoToken: string;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Remote sources                                                              */
+/* -------------------------------------------------------------------------- */
+
+export interface SourcePreviewRequest {
+  /** GitHub URL, owner/repo, or a /tree/<ref>/<subpath> URL. */
+  reference: string;
+  /** Optional explicit ref; overrides the ref inferred from a tree URL. */
+  ref?: string;
+  /** Optional explicit subdirectory; overrides the subpath inferred from a tree URL. */
+  subPath?: string;
+}
+
+export interface SourceCandidate {
+  name: string;
+  description: string;
+  pathInSource: string;
+  skillFile: string;
+  alreadyInstalled: boolean;
+  installable: boolean;
+  reason?: string;
+}
+
+export interface SourcePreview {
+  reference: string;
+  repositoryLabel: string;
+  repoUrl: string;
+  resolvedRef: string;
+  refLabel: string;
+  subPath: string | null;
+  commit: string;
+  commitShort: string;
+  candidates: SourceCandidate[];
+  warnings: string[];
+  existingSourceId?: string;
+}
+
+export interface InstallSourceRequest extends SourcePreviewRequest {
+  selectedNames: string[];
+  /** Optional commit pinned from a preview. */
+  commit?: string;
+}
+
+export interface InstallSourceResult {
+  snapshot: Snapshot;
+  sourceId: string;
+  installedNames: string[];
+  message: string;
+}
+
+export interface RemoveSourceRequest {
+  sourceId: string;
+  /** Required when any installed skill contains local changes. */
+  force?: boolean;
+}
+
+export type SourceLastStatus = 'ok' | 'attention' | 'failed' | 'never';
+
+export interface SourceView {
+  id: string;
+  label: string;
+  repoUrl: string;
+  refLabel: string;
+  subPath: string | null;
+  resolvedRef: string;
+  lastCommit?: string;
+  lastCommitShort?: string;
+  installedSkillNames: string[];
+  lastCheckedAt?: string;
+  lastRefreshedAt?: string;
+  lastStatus: SourceLastStatus;
+  lastError?: string;
+  uninstalledUpstreamCount: number;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Refresh receipts and inbox                                                  */
+/* -------------------------------------------------------------------------- */
+
+export type RefreshTrigger = 'startup' | 'schedule' | 'manual';
+export type RefreshOutcome = 'updated' | 'up-to-date' | 'attention' | 'failed';
+
+export type ReceiptChangeKind =
+  | 'updated'
+  | 'removed'
+  | 'kept'
+  | 'failed'
+  | 'skipped'
+  | 'new-upstream'
+  | 'no-change';
+
+export interface ReceiptChange {
+  kind: ReceiptChangeKind;
+  skillName?: string;
+  detail: string;
+}
+
+export interface RefreshReceipt {
+  id: string;
+  sourceId: string;
+  sourceLabel: string;
+  trigger: RefreshTrigger;
+  outcome: RefreshOutcome;
+  title: string;
+  summary: string;
+  startedAt: string;
+  finishedAt: string;
+  changes: ReceiptChange[];
+}
+
+export interface RefreshResult {
+  snapshot: Snapshot;
+  receipts: RefreshReceipt[];
+}
+
+export type IssueKind =
+  | 'drift'
+  | 'conflict'
+  | 'update-failed'
+  | 'source-failed'
+  | 'upstream-removed'
+  | 'activation-broken'
+  | 'activation-blocked';
+
+export type IssueSeverity = 'warning' | 'error' | 'info';
+
+export type IssueActionId =
+  | 'keep-local'
+  | 'adopt-upstream'
+  | 'retry-refresh'
+  | 'acknowledge'
+  | 'retry-activation'
+  | 'forget-activation';
+
+export interface IssueAction {
+  id: IssueActionId;
+  label: string;
+  tone: 'primary' | 'danger' | 'quiet';
+}
+
+export interface InboxIssue {
+  id: string;
+  key: string;
+  kind: IssueKind;
+  severity: IssueSeverity;
+  status: 'open' | 'resolved';
+  title: string;
+  body: string;
+  sourceId?: string;
+  sourceLabel?: string;
+  skillId?: string;
+  skillName?: string;
+  agentId?: string;
+  scopeKey?: ScopeKey;
+  createdAt: string;
+  updatedAt: string;
+  resolvedAt?: string;
+  actions: IssueAction[];
+}
+
+export interface ResolveIssueRequest {
+  issueId: string;
+  action: IssueActionId;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Scan diagnostics and snapshots                                              */
+/* -------------------------------------------------------------------------- */
+
+export type DiagnosticCode =
+  | 'invalid-skill'
+  | 'duplicate-local'
+  | 'adoption-failed'
+  | 'local-dir-overlap'
+  | 'config-recovered';
+
+export interface ScanDiagnostic {
+  path: string;
+  displayPath: string;
+  code: DiagnosticCode;
+  message: string;
+}
+
+export interface InboxView {
+  issues: InboxIssue[];
+  receipts: RefreshReceipt[];
+}
+
+export interface Snapshot {
+  revision: number;
+  scannedAt: string;
+  skills: SkillView[];
+  workspaces: Workspace[];
+  agents: AgentView[];
+  activations: ActivationView[];
+  effective: EffectiveIndex;
+  sources: SourceView[];
+  settings: SettingsView;
+  localDirs: LocalDirView[];
+  inbox: InboxView;
+  diagnostics: ScanDiagnostic[];
+  lastRefreshAt?: string;
+}
+
+export interface AppInfo {
+  name: string;
+  version: string;
+  platform: Platform;
+  dataDir: string;
+  dataDirDisplay: string;
+  homeDir: string;
+  defaultLocalDir: string;
+  defaultLocalDirDisplay: string;
+  isPackaged: boolean;
+}
+
+export interface Bootstrap {
+  snapshot: Snapshot;
+  app: AppInfo;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Mutations                                                                   */
+/* -------------------------------------------------------------------------- */
+
+export interface MutationResult {
+  snapshot: Snapshot;
+  message: string;
+}
+
+export interface AddWorkspaceRequest {
+  path: string;
+  name?: string;
+}
+
+export interface AddWorkspaceResult extends MutationResult {
+  workspaceId: string;
+}
+
+export interface RemoveWorkspaceRequest {
+  workspaceId: string;
+}
+
+export interface RemoveWorkspaceResult extends MutationResult {
+  removedLinks: string[];
+  leftExistingLinks: string[];
+}
+
+export interface AddLocalDirRequest {
+  path: string;
+}
+
+export interface RemoveLocalDirRequest {
+  path: string;
+}
+
+export interface AddCustomAgentRequest {
+  name: string;
+  globalDir: string;
+  /** Path segment(s) relative to each workspace root, e.g. ".myagent/skills". */
+  projectSubdir: string;
+  effectiveWhen?: string;
+}
+
+export interface AddCustomAgentResult extends MutationResult {
+  agentId: string;
+}
+
+export interface RemoveCustomAgentRequest {
+  agentId: string;
+}
+
+export interface RemoveCustomAgentResult extends MutationResult {
+  removedLinks: string[];
+  leftExistingLinks: string[];
+}
+
+export interface UpdateSettingsRequest {
+  refreshIntervalMinutes?: number;
+  closeToTray?: boolean;
+  theme?: ThemeSetting;
+}
+
+export type OpenPathRequest =
+  | { kind: 'data' }
+  | { kind: 'default-local' }
+  | { kind: 'local-dir'; path: string }
+  | { kind: 'skill'; skillId: string }
+  | { kind: 'workspace'; workspaceId: string };
+
+export interface PickDirectoryRequest {
+  title?: string;
+  defaultPath?: string;
+}
+
+/* -------------------------------------------------------------------------- */
+/* IPC bridge                                                                  */
+/* -------------------------------------------------------------------------- */
+
+export const IPC_CHANNELS = {
+  getBootstrap: 'skillshelf:get-bootstrap',
+  getSnapshot: 'skillshelf:get-snapshot',
+  scan: 'skillshelf:scan',
+  refreshAll: 'skillshelf:refresh-all',
+  refreshSource: 'skillshelf:refresh-source',
+  previewSource: 'skillshelf:preview-source',
+  installSource: 'skillshelf:install-source',
+  removeSource: 'skillshelf:remove-source',
+  setActivation: 'skillshelf:set-activation',
+  undo: 'skillshelf:undo',
+  resolveIssue: 'skillshelf:resolve-issue',
+  addWorkspace: 'skillshelf:add-workspace',
+  removeWorkspace: 'skillshelf:remove-workspace',
+  addLocalDir: 'skillshelf:add-local-dir',
+  removeLocalDir: 'skillshelf:remove-local-dir',
+  addCustomAgent: 'skillshelf:add-custom-agent',
+  removeCustomAgent: 'skillshelf:remove-custom-agent',
+  updateSettings: 'skillshelf:update-settings',
+  pickDirectory: 'skillshelf:pick-directory',
+  openPath: 'skillshelf:open-path',
+  minimizeWindow: 'skillshelf:window-minimize',
+  toggleMaximizeWindow: 'skillshelf:window-toggle-maximize',
+  closeWindow: 'skillshelf:window-close',
+  stateChanged: 'skillshelf:state-changed',
+} as const;
+
+export interface SkillshelfApi {
+  getBootstrap(): Promise<IpcResult<Bootstrap>>;
+  getSnapshot(): Promise<IpcResult<Snapshot>>;
+  scan(): Promise<IpcResult<Snapshot>>;
+  refreshAll(): Promise<IpcResult<RefreshResult>>;
+  refreshSource(sourceId: string): Promise<IpcResult<RefreshResult>>;
+  previewSource(input: SourcePreviewRequest): Promise<IpcResult<SourcePreview>>;
+  installSource(input: InstallSourceRequest): Promise<IpcResult<InstallSourceResult>>;
+  removeSource(input: RemoveSourceRequest): Promise<IpcResult<MutationResult>>;
+  setActivation(input: ActivationRequest): Promise<IpcResult<ActivationResult>>;
+  undo(input: UndoRequest): Promise<IpcResult<ActivationResult>>;
+  resolveIssue(input: ResolveIssueRequest): Promise<IpcResult<MutationResult>>;
+  addWorkspace(input: AddWorkspaceRequest): Promise<IpcResult<AddWorkspaceResult>>;
+  removeWorkspace(input: RemoveWorkspaceRequest): Promise<IpcResult<RemoveWorkspaceResult>>;
+  addLocalDir(input: AddLocalDirRequest): Promise<IpcResult<MutationResult>>;
+  removeLocalDir(input: RemoveLocalDirRequest): Promise<IpcResult<MutationResult>>;
+  addCustomAgent(input: AddCustomAgentRequest): Promise<IpcResult<AddCustomAgentResult>>;
+  removeCustomAgent(input: RemoveCustomAgentRequest): Promise<IpcResult<RemoveCustomAgentResult>>;
+  updateSettings(input: UpdateSettingsRequest): Promise<IpcResult<MutationResult>>;
+  pickDirectory(input: PickDirectoryRequest): Promise<IpcResult<string | null>>;
+  openPath(input: OpenPathRequest): Promise<IpcResult<void>>;
+  minimizeWindow(): Promise<IpcResult<void>>;
+  toggleMaximizeWindow(): Promise<IpcResult<boolean>>;
+  closeWindow(): Promise<IpcResult<void>>;
+  /** Subscribe to snapshots pushed by background work and mutations. */
+  onSnapshot(callback: (snapshot: Snapshot) => void): () => void;
+}
+
+export const DEFAULT_REFRESH_INTERVAL_MINUTES = 30;
+export const MIN_REFRESH_INTERVAL_MINUTES = 5;
+export const MAX_REFRESH_INTERVAL_MINUTES = 1440;
+export const APP_DISPLAY_NAME = 'SkillShelf';
