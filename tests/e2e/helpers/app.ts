@@ -59,6 +59,10 @@ export async function createE2EEnvironment(remoteMap: Record<string, string> = {
 
 export async function launchApp(environment: E2EEnvironment): Promise<E2ESession> {
   const launchArgs = [projectRoot];
+  // Windows runners can use a 1024x768 display, which clamps the 1380px window
+  // below the 1250px wide-layout breakpoint. Scaling keeps the logical viewport
+  // identical to the design size regardless of the runner's display size.
+  if (process.platform === 'win32') launchArgs.push('--force-device-scale-factor=0.7');
   // CI Linux runners often cannot create Chromium's setuid sandbox; opt out only
   // when the harness asks for it so local/Windows runs keep the sandbox enabled.
   if (process.env.SKILLSHELF_E2E_NO_SANDBOX === '1') launchArgs.push('--no-sandbox');
