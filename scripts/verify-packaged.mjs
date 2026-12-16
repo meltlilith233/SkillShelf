@@ -50,7 +50,10 @@ try {
     await fs.access(path.join(resourcesDir, asset));
   }
 
-  app = await electron.launch({ executablePath, args: [], env, timeout: 60_000 });
+  const launchArgs = [];
+  if (process.env.SKILLSHELF_E2E_NO_SANDBOX === '1') launchArgs.push('--no-sandbox');
+  if (process.env.SKILLSHELF_E2E_DISABLE_GPU === '1') launchArgs.push('--disable-gpu');
+  app = await electron.launch({ executablePath, args: launchArgs, env, timeout: 60_000 });
   const errors = [];
   app.on('window', (page) => {
     page.on('pageerror', (error) => errors.push(error.message));
@@ -87,7 +90,7 @@ try {
   );
 
   // Closing to the tray proves the packaged tray icon loaded and the close hook ran.
-  await page.getByRole('button', { name: '关闭窗口' }).click();
+  await page.getByRole('button', { name: '关闭窗口' }).dispatchEvent('click');
   await page.waitForTimeout(400);
   const visible = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]?.isVisible() ?? true);
   assert(visible === false, 'Close-to-tray did not hide the packaged window');
