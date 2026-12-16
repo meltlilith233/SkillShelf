@@ -54,7 +54,7 @@ CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 Ubuntu 与 Windo
 | 变量 | 作用 |
 | --- | --- |
 | `SKILLSHELF_HOME` | 替代系统 home（默认本地发现目录、Agent 全局根与沙箱数据都隔离） |
-| `SKILLSHELF_DATA_DIR` | 替代 `~/.skillshelf/data`（`config.json`、`library/`、`cache/git/`） |
+| `SKILLSHELF_DATA_DIR` | 替代 `~/.skillshelf/data`（`config.json`、`library/`、`cache/repos/`） |
 | `SKILLSHELF_USER_DATA_DIR` | 替代 Chromium userData/单实例锁目录（E2E 必须） |
 | `SKILLSHELF_DISABLE_AUTO=1` | 关闭启动刷新、每 8s 扫描、每 30s 定时 tick（E2E 确定性） |
 | `SKILLSHELF_GIT_REMOTE_MAP` | JSON `{"owner/repo":"<本地 Git 仓库路径或 URL>"}`；远端夹具/离线镜像用 |
