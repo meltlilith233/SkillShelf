@@ -31,7 +31,7 @@ test('first run shows the real local inventory and enables a skill in one step',
   await expect(page.getByRole('button', { name: /Claude · quiet-notes：已启用并验证生效/ })).toBeVisible();
   await expect(page.getByText(/已为 Claude Code 在全局启用/)).toBeVisible();
   // The toast states the actual location written and the declared effective time.
-  const toast = page.locator('[data-sonner-toast]').last();
+  const toast = page.locator('[data-sonner-toast]').filter({ hasText: '已为 Claude Code 在全局启用' });
   await expect(toast).toContainText('~/.claude/skills/quiet-notes');
   await expect(toast).toContainText('生效：新会话启动时');
 
@@ -82,7 +82,7 @@ test('explains a same-name skill that takes precedence in plain language', async
   await fs.rename(shadowingCopy, `${shadowingCopy}.moved`);
   await attention.getByRole('button', { name: '重新检查' }).click();
   await expect(page.locator('.inspector-dock .attention')).toHaveCount(0);
-  await expect(page.locator('[data-sonner-toast]').last()).toContainText('现在没有阻塞了');
+  await expect(page.locator('[data-sonner-toast]').filter({ hasText: '现在没有阻塞了' })).toBeVisible();
   expect(session.errors).toEqual([]);
 });
 
@@ -125,7 +125,7 @@ test('shows an Agent-owned same-name project copy as a usable built-in copy', as
   const claudeCell = page.locator('.inspector .matrix__cell button[aria-label*="读取项目自带副本"]');
   await expect(claudeCell).toBeVisible();
   await claudeCell.click();
-  await expect(page.locator('[data-sonner-toast]').last()).toContainText('读取项目自带副本');
+  await expect(page.locator('[data-sonner-toast]').filter({ hasText: '读取项目自带副本' })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.locator('.inspector')).toHaveCount(0);
 
