@@ -1,5 +1,7 @@
 # SkillShelf · 技能书架
 
+[![CI](https://github.com/meltlilith233/SkillShelf/actions/workflows/ci.yml/badge.svg)](https://github.com/meltlilith233/SkillShelf/actions/workflows/ci.yml)
+
 > 一个安静、本地优先的多 Agent 技能控制面。
 >
 > 把散落在 DSH、Claude Code、Codex、WorkBuddy、Cursor 与项目目录里的技能，收拢成一个统一库存；以「技能 × Agent × 作用域」为核心，让启用、停用、刷新与异常处理都真实可验证、可撤销、不惊吓。
@@ -44,6 +46,8 @@ Quiet Library / Calm Control Plane：暖中性纸面、墨色文字、克制的�
 ## 安装与启动
 
 ### Windows（优先验证）
+
+最新 Windows 安装包与校验和可从 [GitHub Releases](https://github.com/meltlilith233/SkillShelf/releases/latest) 下载；也可以从源码构建：
 
 仓库的本地构建产物为 **`release/SkillShelf-Setup-0.2.0.exe`**（Windows x64，NSIS 安装包；`release/` 不入库，按下方命令可复现）：
 

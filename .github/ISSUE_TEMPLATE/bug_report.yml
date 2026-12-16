@@ -1,0 +1,67 @@
+name: 问题反馈
+description: 报告可复现的缺陷、崩溃或界面异常
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈。提交前请确认问题可以复现，并检查内容中不包含 Token、凭据或私有路径。
+  - type: input
+    id: version
+    attributes:
+      label: SkillShelf 版本
+      placeholder: 例如 0.2.0
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统
+      options:
+        - Windows 10
+        - Windows 11
+        - macOS
+        - Linux
+        - 其他
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 按顺序写出操作步骤，包含涉及的作用域、Agent 与来源类型。
+      placeholder: |
+        1. 打开...
+        2. 点击...
+        3. 看到...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望结果
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 可以附上报错文字、截图或录屏说明。
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: 补充环境
+      description: 涉及的 Agent（DSH、Claude Code、Codex、WorkBuddy、Cursor 或自定义）、技能类型（本地/远端/工作区）与相关配置；请勿粘贴 Token 或私人路径。
+      placeholder: 例如 DSH 0.3.0-rc.2，全局书库，自定义本地发现目录
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索现有 issue，确认没有重复报告
+          required: true
+        - label: 我已移除 Token、凭据、私人路径等敏感信息
+          required: true
