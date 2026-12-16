@@ -21,7 +21,7 @@ import { toast } from 'sonner';
 import type {
   ActivationHealth,
   AgentView,
-  InboxIssue,
+  Issue,
   IssueAction,
   ScopeKey,
   SkillView,
@@ -78,7 +78,30 @@ function toneButtonClass(tone: IssueAction['tone']): string {
   return 'btn--quiet';
 }
 
-function severityIcon(severity: InboxIssue['severity']) {
+function attentionToneClass(action: AttentionAction): string {
+  if (action.tone === 'primary') return 'btn--primary';
+  if (action.tone === 'secondary') return 'btn--soft';
+  return 'btn--quiet';
+}
+
+function attentionActionTitle(action: AttentionAction): string | undefined {
+  switch (action.id) {
+    case 'retry':
+      return '重新建立投影并回读验证，不会删除技能本体。';
+    case 'remove':
+      return '移除本应用创建的投影和记录，不会删除技能本体。';
+    case 'open-conflict':
+      return '在文件管理器中定位要改名或移走的文件夹。';
+    case 'open-copy':
+      return '在文件管理器中打开 SkillShelf 管理的技能本体。';
+    case 'recheck':
+      return '重新读取当前文件夹，更新这里的提示。';
+    default:
+      return undefined;
+  }
+}
+
+function severityIcon(severity: Issue['severity']) {
   if (severity === 'error') return <CircleAlert size={14} strokeWidth={1.9} aria-hidden="true" />;
   if (severity === 'warning') return <TriangleAlert size={14} strokeWidth={1.9} aria-hidden="true" />;
   return <Info size={14} strokeWidth={1.9} aria-hidden="true" />;
@@ -106,10 +129,14 @@ function CellGlyph({ cell }: { cell: MatrixCellState }) {
       return <Ban size={14} strokeWidth={2} aria-hidden="true" />;
     case 'native':
       return <Bookmark size={13} strokeWidth={1.9} aria-hidden="true" />;
+    case 'unavailable':
+      return <span className="cell__dash" aria-hidden="true">—</span>;
     default:
       return <Plus size={12} strokeWidth={1.9} aria-hidden="true" />;
   }
 }
+
+const PROBLEM_VISUALS = new Set(['partial', 'warning', 'anomaly', 'blocked', 'inherited-warning']);
 
 export function Inspector({ skill, onClose, variant }: InspectorProps) {
   const runtime = useRuntime();
@@ -122,7 +149,7 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
     pendingActivations,
     pendingIssueActions,
     resolveIssue,
-    openIssue,
+    recheck,
     openPath,
   } = runtime;
 
@@ -143,16 +170,43 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
     [snapshot.diagnostics, skill],
   );
 
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [adoptIssue, setAdoptIssue] = useState<InboxIssue | null>(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [adoptIssue, setAdoptIssue] = useState<Issue | null>(null);
   const [actionError, setActionError] = useState<{ issueId: string; message: string } | null>(null);
   const [focusedAttention, setFocusedAttention] = useState<string | null>(null);
-  const [pendingAttention, setPendingAttention] = useState<{ itemId: string; actionId: 'retry' | 'remove' } | null>(null);
+  const [pendingAttention, setPendingAttention] = useState<{
+    itemId: string;
+    actionId: AttentionAction['id'];
+  } | null>(null);
 
   const statusLabel = skill.statusLabel?.trim() || SKILL_STATUS_FALLBACK[skill.status] || skill.status;
   const needsAttention = ATTENTION_SKILL_STATUSES.has(skill.status);
   const isLocalRetained = skill.status === 'local-retained';
+  const reviewCount = attentions.length + sourceIssues.length;
+  const showReview = reviewCount > 0 || needsAttention;
   const invocation = skill.invocation;
+
+  const scopeSummary = useMemo(() => {
+    let usable = 0;
+    let problems = 0;
+    for (const agent of agents) {
+      const cell = getMatrixCellState(snapshot, skill.id, agent, scopeKey);
+      if (cell.visual === 'active' || cell.visual === 'inherited' || cell.visual === 'native') usable += 1;
+      else if (PROBLEM_VISUALS.has(cell.visual)) problems += 1;
+    }
+    return { usable, problems };
+  }, [snapshot, skill.id, agents, scopeKey]);
+
+  const summaryText =
+    scopeSummary.usable > 0 && scopeSummary.problems > 0
+      ? `${scopeSummary.usable} 个可用 · ${scopeSummary.problems} 个需留意`
+      : scopeSummary.problems > 0
+        ? `${scopeSummary.problems} 个需留意`
+        : scopeSummary.usable > 0
+          ? `${scopeSummary.usable} 个可用`
+          : '尚未启用';
 
   const modelLabel = invocation.modelInvocable === false ? '不允许' : invocation.modelInvocable === true ? '允许' : '未声明';
   const userLabel = invocation.userInvocable === false ? '不允许' : invocation.userInvocable === true ? '允许' : '未声明';
@@ -180,6 +234,7 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
   };
 
   const handleCellClick = (agent: AgentView, columnScope: ScopeKey, cell: MatrixCellState): void => {
+    if (cell.click === 'unavailable') return;
     if (cell.click === 'enable') {
       void setActivation({ skillId: skill.id, agentId: agent.id, scopeKey: columnScope, enabled: true });
       return;
@@ -194,6 +249,14 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
     }
     if (cell.click === 'native-info') {
       const path = cell.effective?.winner?.displayPath ?? cell.effective?.shadowedBy?.displayPath;
+      if (cell.effective?.via === 'agent-copy') {
+        toast('读取项目自带副本', {
+          description:
+            cell.effective.note?.trim() ||
+            `${agent.name} 直接读取项目里的同名技能${path ? `（${path}）` : ''}，无需启用。`,
+        });
+        return;
+      }
       toast('原生可见，尚无激活记录', {
         description: `${agent.name} 在「${scopeLabel(snapshot, columnScope)}」的 Agent 目录中原本就可见${
           path ? `（${path}）` : ''
@@ -205,12 +268,25 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
   };
 
   const runAttentionAction = async (item: AttentionItem, action: AttentionAction): Promise<void> => {
-    if (action.id === 'go-issue') {
-      openIssue(action.issueId);
-      return;
-    }
     if (action.id === 'goto-global') {
       jumpToGlobal();
+      return;
+    }
+    if (action.id === 'open-conflict') {
+      if (action.path) await openPath({ kind: 'conflict', skillId: skill.id, path: action.path });
+      return;
+    }
+    if (action.id === 'open-copy') {
+      await openPath({ kind: 'skill', skillId: skill.id });
+      return;
+    }
+    if (action.id === 'recheck') {
+      setPendingAttention({ itemId: item.id, actionId: action.id });
+      try {
+        await recheck(skill.id);
+      } finally {
+        setPendingAttention(null);
+      }
       return;
     }
     setPendingAttention({ itemId: item.id, actionId: action.id });
@@ -226,7 +302,7 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
     }
   };
 
-  const runSourceIssueAction = async (issue: InboxIssue, action: IssueAction): Promise<void> => {
+  const runSourceIssueAction = async (issue: Issue, action: IssueAction): Promise<void> => {
     setActionError(null);
     const result = await resolveIssue(issue.id, action.id);
     if (result.ok) {
@@ -249,8 +325,6 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
     if (ok) toast.success('已复制完整 commit');
     else toast.error('复制失败', { description: '请手动选择 commit 文本复制。' });
   };
-
-  const sourceStatusTone = needsAttention ? 'warn' : isLocalRetained ? 'quiet' : 'ok';
 
   return (
     <section
@@ -278,7 +352,15 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
           {skill.name}
         </h2>
         <div className="insp-tags">
-          <span className={cn('origin-tag', `origin-tag--${skill.origin}`)}>{skill.origin === 'remote' ? '远端' : '本地'}</span>
+          {skill.ownerScope !== 'global' ? (
+            <span className="origin-tag origin-tag--workspace">
+              工作区 · {scopeLabel(snapshot, skill.ownerScope)}
+            </span>
+          ) : (
+            <span className={cn('origin-tag', `origin-tag--${skill.origin}`)}>
+              {skill.origin === 'remote' ? '远端' : '本地'}
+            </span>
+          )}
           {needsAttention ? (
             <span className="stamp stamp--warn">
               <TriangleAlert size={12} strokeWidth={2} aria-hidden="true" />
@@ -291,42 +373,41 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
               {statusLabel}
             </span>
           ) : null}
-          {skill.duplicates.length > 0 ? (
-            <span className="stamp stamp--muted">
-              {skill.duplicates.length} 个重复副本
-            </span>
-          ) : null}
         </div>
         <p className="insp-desc">{skill.description?.trim() || '这个技能没有填写描述。'}</p>
+        {isLocalRetained ? (
+          <div className="calm-note">
+            <span className="calm-note__icon" aria-hidden="true">
+              <Check size={13} strokeWidth={2.4} />
+            </span>
+            <div>
+              <p className="calm-note__title">本地改动已保留</p>
+              <p className="calm-note__text">
+                {skill.statusDetail?.trim() || '自动更新已暂停，本地内容之后不会被上游覆盖。'}
+              </p>
+            </div>
+          </div>
+        ) : null}
       </header>
 
-      <section className="insp-section invocation" aria-label="调用策略（只读元数据）">
-        <div className="insp-heading-row">
-          <h3 className="insp-heading">调用策略</h3>
-          <span className="readonly-tag">只读元数据 · 不代表激活</span>
-        </div>
-        <p className="invocation__note">{invocation.note?.trim() || '技能没有提供额外的调用策略说明。'}</p>
-        <dl className="invocation__policies">
-          <div>
-            <dt>模型自动调用</dt>
-            <dd className={cn(invocation.modelInvocable === false && 'is-negative')}>{modelLabel}</dd>
-          </div>
-          <div>
-            <dt>手动调用</dt>
-            <dd>{userLabel}</dd>
-          </div>
-        </dl>
-        <p className="invocation__foot">
-          {modelSentence} 这是技能声明的只读元数据，与是否已启用无关，SkillShelf 不会修改它。
-        </p>
-      </section>
-
       <section className="insp-section" aria-labelledby="insp-matrix-heading">
-        <div className="insp-section__head">
+        <div className="insp-section__head matrix-head">
           <h3 id="insp-matrix-heading" className="insp-heading">
             激活矩阵
           </h3>
-          <span className="insp-section__hint">行是 Agent，列是作用域</span>
+          <div className="matrix-head__meta">
+            <span className={cn('matrix-summary', scopeSummary.problems > 0 && 'is-warn')}>{summaryText}</span>
+            <button
+              type="button"
+              className={cn('btn btn--quiet btn--xs matrix-help-toggle', helpOpen && 'is-open')}
+              aria-expanded={helpOpen}
+              aria-controls="insp-matrix-help"
+              onClick={() => setHelpOpen((open) => !open)}
+            >
+              <Info size={13} strokeWidth={1.9} aria-hidden="true" />
+              图例与说明
+            </button>
+          </div>
         </div>
         {agents.length === 0 ? (
           <p className="insp-note">还没有可用的 Agent。到设置里查看内置 Agent，或添加一个自定义 Agent 后，才能启用技能。</p>
@@ -366,13 +447,7 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
                         title={`${VERIFICATION_LABELS[agent.verification]} — ${VERIFICATION_HINTS[agent.verification]}\n生效时机：${agent.effectiveWhen || '由 Agent 决定'}`}
                       >
                         <AgentGlyph agent={agent} size={22} />
-                        <span className="matrix__agent-text">
-                          <span className="matrix__agent-name">{agent.name}</span>
-                          <span className="matrix__agent-meta">
-                            {agent.detected ? '已探测' : agent.builtin ? '未探测' : '自定义'} ·{' '}
-                            {VERIFICATION_LABELS[agent.verification]}
-                          </span>
-                        </span>
+                        <span className="matrix__agent-name">{agent.name}</span>
                       </th>
                       {scopes.map((scope) => {
                         const cell = getMatrixCellState(snapshot, skill.id, agent, scope.key);
@@ -403,346 +478,349 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
               </table>
             </div>
 
-            <ul className="legend" aria-label="矩阵图例">
-              <li>
-                <span className="legend__swatch legend__swatch--active" aria-hidden="true" />
-                已生效
-              </li>
-              <li>
-                <span className="legend__swatch legend__swatch--warn" aria-hidden="true" />
-                部分生效 / 需留意
-              </li>
-              <li>
-                <span className="legend__swatch legend__swatch--inherit" aria-hidden="true" />
-                继承全局
-              </li>
-              <li>
-                <span className="legend__swatch legend__swatch--native" aria-hidden="true" />
-                原生可见
-              </li>
-              <li>
-                <span className="legend__swatch legend__swatch--off" aria-hidden="true" />
-                未启用
-              </li>
-            </ul>
-            <p className="legend-note">
-              点击空格启用，点击已生效的格子停用；继承格会切到全局作用域。全局启用覆盖所有工作区，不能在单个工作区停用。
-              验证级别：已验证 = 真实读取确认；按约定 = 遵循 Agent 公开的目录约定；未验证 = 仅依据填写的路径。
-            </p>
-
-            <div className="timing">
-              <h4 className="mini-heading">生效时机</h4>
-              <ul className="timing__list">
-                {agents.map((agent) => (
-                  <li key={agent.id}>
-                    <span className="timing__agent">{agent.name}</span>
-                    <span className="timing__when">{agent.effectiveWhen?.trim() || '由 Agent 决定'}</span>
+            {helpOpen ? (
+              <div id="insp-matrix-help" className="matrix-help">
+                <ul className="legend" aria-label="矩阵图例">
+                  <li>
+                    <span className="legend__swatch legend__swatch--active" aria-hidden="true" />
+                    已生效
                   </li>
-                ))}
-              </ul>
-              <p className="legend-note">
-                生效时机与验证级别来自 Agent 适配器；SkillShelf 只呈报这些约定，不会让 Agent 重新加载。
-              </p>
-            </div>
+                  <li>
+                    <span className="legend__swatch legend__swatch--warn" aria-hidden="true" />
+                    部分生效 / 需留意
+                  </li>
+                  <li>
+                    <span className="legend__swatch legend__swatch--inherit" aria-hidden="true" />
+                    继承全局
+                  </li>
+                  <li>
+                    <span className="legend__swatch legend__swatch--native" aria-hidden="true" />
+                    原生可见 / 自带副本
+                  </li>
+                  <li>
+                    <span className="legend__swatch legend__swatch--off" aria-hidden="true" />
+                    未启用
+                  </li>
+                </ul>
+                <p className="legend-note">
+                  点击空格为对应 Agent 启用，点击已生效的格子停用。继承格会切到全局作用域；全局启用覆盖所有工作区，不能在单个工作区停用。
+                </p>
+                <ul className="matrix-help__agents">
+                  {agents.map((agent) => (
+                    <li key={agent.id}>
+                      <span className="matrix-help__name">{agent.name}</span>
+                      <span
+                        className={cn('verify-tag', `verify-tag--${agent.verification}`)}
+                        title={VERIFICATION_HINTS[agent.verification]}
+                      >
+                        {VERIFICATION_LABELS[agent.verification]}
+                      </span>
+                      <span className="matrix-help__when">{agent.effectiveWhen?.trim() || '由 Agent 决定'}</span>
+                    </li>
+                  ))}
+                </ul>
+                <p className="legend-note">
+                  验证级别：已验证 = 真实读取确认；按约定 = 遵循 Agent 公开的目录约定；未验证 = 仅依据填写的路径。生效时机与验证级别来自 Agent 适配器；SkillShelf 只呈报这些约定，不会让 Agent 重新加载。
+                </p>
+              </div>
+            ) : null}
           </>
         )}
       </section>
 
-      {attentions.length > 0 ? (
+      {showReview ? (
         <section className="insp-section" aria-labelledby="insp-attention-heading">
           <div className="insp-section__head">
             <h3 id="insp-attention-heading" className="insp-heading">
               需要留意
             </h3>
-            <span className="insp-section__hint">{attentions.length} 项</span>
+            {reviewCount > 0 ? <span className="insp-section__hint">{reviewCount} 项</span> : null}
           </div>
-          <ul className="attention-list">
-            {attentions.map((item) => {
-              const busy =
-                pendingAttention?.itemId === item.id ||
-                pendingActivations.has(activationKey(skill.id, item.agentId, item.relationScopeKey));
-              return (
-                <li
-                  key={item.id}
-                  id={item.id}
-                  tabIndex={-1}
-                  className={cn(
-                    'attention',
-                    `attention--${item.tone}`,
-                    focusedAttention === item.id && 'is-focused',
-                  )}
-                  aria-labelledby={`${item.id}-title`}
-                >
-                  <div className="attention__head">
-                    <span className="attention__icon" aria-hidden="true">
-                      {item.tone === 'danger' ? (
-                        <CircleAlert size={14} strokeWidth={2} />
-                      ) : (
-                        <TriangleAlert size={14} strokeWidth={2} />
-                      )}
-                    </span>
-                    <h4 id={`${item.id}-title`} className="attention__title">
-                      {item.title}
-                    </h4>
-                  </div>
-                  <p className="attention__detail">{item.detail}</p>
-                  {item.actions.length > 0 ? (
-                    <div className="attention__actions">
-                      {item.actions.map((action) => {
-                        if (action.id === 'go-issue') {
-                          return (
-                            <button
-                              key={action.id}
-                              type="button"
-                              className="btn btn--soft btn--sm"
-                              onClick={() => openIssue(action.issueId)}
-                            >
-                              {action.label}
-                            </button>
-                          );
-                        }
-                        if (action.id === 'goto-global') {
-                          return (
-                            <button
-                              key={action.id}
-                              type="button"
-                              className="btn btn--quiet btn--sm"
-                              onClick={jumpToGlobal}
-                            >
-                              {action.label}
-                            </button>
-                          );
-                        }
-                        const thisBusy = busy && pendingAttention?.itemId === item.id && pendingAttention.actionId === action.id;
-                        return (
-                          <button
-                            key={action.id}
-                            type="button"
-                            className="btn btn--soft btn--sm"
-                            disabled={busy}
-                            aria-busy={thisBusy || undefined}
-                            onClick={() => void runAttentionAction(item, action)}
-                          >
-                            {thisBusy ? <Spinner size={13} /> : null}
-                            {action.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-          <p className="legend-note">
-            “重试投影”会重新执行启用并回读验证；“移除记录”会停用并移除本应用创建的投影；两者都不会删除技能本体。
-          </p>
-        </section>
-      ) : null}
-
-      <section className="insp-section" aria-labelledby="insp-source-heading">
-        <div className="insp-section__head">
-          <h3 id="insp-source-heading" className="insp-heading">
-            来源与版本
-          </h3>
-        </div>
-        {skill.origin === 'remote' && skill.remote ? (
-          <>
-            <dl className="fact-list">
-              <div className="fact">
-                <dt>来源</dt>
-                <dd>
-                  <span className="fact__strong">{skill.remote.label}</span>
-                </dd>
-              </div>
-              <div className="fact">
-                <dt>引用</dt>
-                <dd>
-                  <code>{skill.remote.refLabel || '默认分支'}</code>
-                </dd>
-              </div>
-              {skill.remote.subPath ? (
-                <div className="fact">
-                  <dt>子目录</dt>
-                  <dd>
-                    <code>{skill.remote.subPath}</code>
-                  </dd>
-                </div>
-              ) : null}
-              <div className="fact">
-                <dt>版本</dt>
-                <dd>
-                  <code title={`commit ${skill.remote.commit}`}>{skill.remote.commitShort}</code>
-                  <button
-                    type="button"
-                    className="icon-btn icon-btn--xs fact__copy"
-                    aria-label="复制完整 commit"
-                    title={`复制完整 commit（${skill.remote.commit}）`}
-                    onClick={() => void copyCommit()}
+          {attentions.length > 0 ? (
+            <ul className="attention-list">
+              {attentions.map((item) => {
+                const busy =
+                  pendingAttention?.itemId === item.id ||
+                  pendingActivations.has(activationKey(skill.id, item.agentId, item.relationScopeKey));
+                return (
+                  <li
+                    key={item.id}
+                    id={item.id}
+                    tabIndex={-1}
+                    className={cn('attention', `attention--${item.tone}`, focusedAttention === item.id && 'is-focused')}
+                    aria-labelledby={`${item.id}-title`}
                   >
-                    <Copy size={12.5} strokeWidth={1.8} aria-hidden="true" />
-                  </button>
-                </dd>
-              </div>
-              <div className="fact">
-                <dt>状态</dt>
-                <dd>
-                  <span className={cn('stamp', `stamp--${sourceStatusTone}`)}>
-                    {needsAttention ? (
-                      <TriangleAlert size={12} strokeWidth={2} aria-hidden="true" />
-                    ) : isLocalRetained ? (
-                      <Bookmark size={12} strokeWidth={1.9} aria-hidden="true" />
-                    ) : (
-                      <Check size={12} strokeWidth={2.2} aria-hidden="true" />
-                    )}
-                    {statusLabel}
-                  </span>
-                </dd>
-              </div>
-              <div className="fact">
-                <dt>最近更新</dt>
-                <dd title={formatExact(skill.updatedAt)}>{formatDateTime(skill.updatedAt)}</dd>
-              </div>
-            </dl>
-
-            {skill.statusDetail && !isLocalRetained ? (
-              <p className="insp-note insp-note--status">{skill.statusDetail}</p>
-            ) : null}
-
-            {isLocalRetained ? (
-              <div className="calm-note">
-                <span className="calm-note__icon" aria-hidden="true">
-                  <Check size={13} strokeWidth={2.4} />
-                </span>
-                <div>
-                  <p className="calm-note__title">本地改动已保留</p>
-                  <p className="calm-note__text">
-                    {skill.statusDetail?.trim() || '自动更新已暂停。这份内容之后不会被上游覆盖。'}
-                  </p>
-                </div>
-              </div>
-            ) : null}
-
-            {sourceIssues.map((issue) => {
-              const pendingForIssue = issue.actions.some((action) =>
-                pendingIssueActions.has(issueActionKey(issue.id, action.id)),
-              );
-              const error = actionError?.issueId === issue.id ? actionError.message : null;
-              return (
-                <div key={issue.id} className="source-issue">
-                  <p className="source-issue__title">
-                    <span className={cn('issue-sev-icon', `issue-sev-icon--${issue.severity}`)}>
-                      {severityIcon(issue.severity)}
-                    </span>
-                    <span>{issue.title?.trim() || ISSUE_KIND_LABELS[issue.kind]}</span>
-                  </p>
-                  {issue.actions.length > 0 ? (
-                    <div className="source-issue__actions">
-                      {issue.actions.map((action) => {
-                        const busy = pendingIssueActions.has(issueActionKey(issue.id, action.id));
-                        return (
-                          <button
-                            key={action.id}
-                            type="button"
-                            className={cn('btn btn--sm', toneButtonClass(action.tone))}
-                            disabled={pendingForIssue}
-                            aria-busy={busy || undefined}
-                            onClick={() => {
-                              if (action.id === 'adopt-upstream') setAdoptIssue(issue);
-                              else void runSourceIssueAction(issue, action);
-                            }}
-                          >
-                            {busy ? <Spinner size={13} /> : null}
-                            {action.id === 'adopt-upstream' ? `${issueActionLabel(action)}…` : issueActionLabel(action)}
-                          </button>
-                        );
-                      })}
+                    <div className="attention__head">
+                      <span className="attention__icon" aria-hidden="true">
+                        {item.tone === 'danger' ? (
+                          <CircleAlert size={14} strokeWidth={2} />
+                        ) : (
+                          <TriangleAlert size={14} strokeWidth={2} />
+                        )}
+                      </span>
+                      <h4 id={`${item.id}-title`} className="attention__title">
+                        {item.title}
+                      </h4>
                     </div>
-                  ) : null}
-                  {error ? (
-                    <p className="inline-error" role="alert">
-                      <CircleAlert size={14} aria-hidden="true" />
-                      <span>{error}</span>
-                    </p>
-                  ) : null}
-                </div>
-              );
-            })}
+                    <p className="attention__detail">{item.detail}</p>
+                    {item.actions.length > 0 ? (
+                      <div className="attention__actions">
+                        {item.actions.map((action) => {
+                          const thisBusy =
+                            pendingAttention?.itemId === item.id && pendingAttention.actionId === action.id;
+                          const waits =
+                            busy && (action.id === 'retry' || action.id === 'remove' || action.id === 'recheck');
+                          return (
+                            <button
+                              key={action.id}
+                              type="button"
+                              className={cn('btn btn--sm', attentionToneClass(action))}
+                              disabled={waits}
+                              aria-busy={thisBusy || undefined}
+                              title={attentionActionTitle(action)}
+                              onClick={() => void runAttentionAction(item, action)}
+                            >
+                              {thisBusy ? <Spinner size={13} /> : null}
+                              {action.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
 
-            {needsAttention && sourceIssues.length === 0 ? (
-              <p className="insp-note insp-note--gap">
-                <Info size={13} aria-hidden="true" />
-                <span>
-                  当前状态暂时没有可执行的收件箱项。可以稍后重试刷新，或打开收件箱查看。
-                  <button type="button" className="link-btn link-btn--small" onClick={() => openIssue()}>
-                    打开收件箱
-                  </button>
-                </span>
-              </p>
-            ) : null}
-          </>
-        ) : (
-          <>
-            <dl className="fact-list">
-              <div className="fact">
-                <dt>托管</dt>
-                <dd>本地托管 · 内容只读，不被改写</dd>
+          {sourceIssues.map((issue) => {
+            const pendingForIssue = issue.actions.some((action) =>
+              pendingIssueActions.has(issueActionKey(issue.id, action.id)),
+            );
+            const error = actionError?.issueId === issue.id ? actionError.message : null;
+            return (
+              <div key={issue.id} className="source-issue">
+                <p className="source-issue__title">
+                  <span className={cn('issue-sev-icon', `issue-sev-icon--${issue.severity}`)}>
+                    {severityIcon(issue.severity)}
+                  </span>
+                  <span>{issue.title?.trim() || ISSUE_KIND_LABELS[issue.kind]}</span>
+                </p>
+                {issue.body?.trim() ? <p className="attention__detail">{issue.body}</p> : null}
+                {issue.actions.length > 0 ? (
+                  <div className="source-issue__actions">
+                    {issue.actions.map((action) => {
+                      const busy = pendingIssueActions.has(issueActionKey(issue.id, action.id));
+                      return (
+                        <button
+                          key={action.id}
+                          type="button"
+                          className={cn('btn btn--sm', toneButtonClass(action.tone))}
+                          disabled={pendingForIssue}
+                          aria-busy={busy || undefined}
+                          onClick={() => {
+                            if (action.id === 'adopt-upstream') setAdoptIssue(issue);
+                            else void runSourceIssueAction(issue, action);
+                          }}
+                        >
+                          {busy ? <Spinner size={13} /> : null}
+                          {action.id === 'adopt-upstream' ? `${issueActionLabel(action)}…` : issueActionLabel(action)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+                {error ? (
+                  <p className="inline-error" role="alert">
+                    <CircleAlert size={14} aria-hidden="true" />
+                    <span>{error}</span>
+                  </p>
+                ) : null}
               </div>
-              <div className="fact">
-                <dt>刷新</dt>
-                <dd>不参与自动刷新</dd>
-              </div>
-              <div className="fact">
-                <dt>最近发现</dt>
-                <dd title={formatExact(skill.updatedAt)}>{formatDateTime(skill.updatedAt)}</dd>
-              </div>
-            </dl>
-            <p className="insp-note">
-              这是你自己的技能。SkillShelf 只读取它、为 Agent 建立投影，不会改写内容；要修改时请在应用外编辑本地文件。
+            );
+          })}
+
+          {needsAttention && reviewCount === 0 ? (
+            <p className="insp-note insp-note--gap">
+              <Info size={13} aria-hidden="true" />
+              <span>暂时没有可执行的处理项；可以在文件夹里确认后重新检查，或稍后刷新。</span>
             </p>
-          </>
-        )}
-      </section>
-
-      {skill.duplicates.length > 0 ? (
-        <section className="insp-section" aria-labelledby="insp-duplicates-heading">
-          <div className="insp-section__head">
-            <h3 id="insp-duplicates-heading" className="insp-heading">
-              重复副本
-            </h3>
-            <span className="insp-section__hint">{skill.duplicates.length} 处 · 未纳管</span>
-          </div>
-          <p className="insp-note">以下位置还有同名技能，未纳入管理。SkillShelf 不会修改或删除它们，也不会替你选择哪一份更权威。</p>
-          <ul className="duplicate-list">
-            {skill.duplicates.map((duplicate) => (
-              <li key={duplicate.path}>
-                <code title={duplicate.path}>{duplicate.displayPath}</code>
-                <span className="stamp stamp--muted">未纳管</span>
-              </li>
-            ))}
-          </ul>
+          ) : null}
         </section>
       ) : null}
 
-      <section className="insp-section insp-advanced-section">
+      <section className="insp-section insp-fold">
         <button
           type="button"
           className="disclosure"
-          aria-expanded={advancedOpen}
-          aria-controls="insp-advanced"
-          onClick={() => setAdvancedOpen((open) => !open)}
+          aria-expanded={detailsOpen}
+          aria-controls="insp-details"
+          onClick={() => setDetailsOpen((open) => !open)}
         >
           <ChevronRight
             size={15}
             strokeWidth={2}
             aria-hidden="true"
-            className={cn('disclosure__chevron', advancedOpen && 'is-open')}
+            className={cn('disclosure__chevron', detailsOpen && 'is-open')}
+          />
+          <span>技能详情</span>
+          <span className="disclosure__hint">调用策略、来源与版本、重复副本</span>
+        </button>
+        {detailsOpen ? (
+          <div id="insp-details" className="advanced insp-details">
+            <div className="advanced__group">
+              <div className="insp-heading-row">
+                <h4 className="mini-heading">调用策略</h4>
+                <span className="readonly-tag">只读元数据 · 不代表激活</span>
+              </div>
+              <p className="invocation__note">{invocation.note?.trim() || '技能没有提供额外的调用策略说明。'}</p>
+              <dl className="invocation__policies">
+                <div>
+                  <dt>模型自动调用</dt>
+                  <dd className={cn(invocation.modelInvocable === false && 'is-negative')}>{modelLabel}</dd>
+                </div>
+                <div>
+                  <dt>手动调用</dt>
+                  <dd>{userLabel}</dd>
+                </div>
+              </dl>
+              <p className="invocation__foot">
+                {modelSentence} 这是技能声明的只读元数据，与是否已启用无关，SkillShelf 不会修改它。
+              </p>
+            </div>
+
+            <div className="advanced__group">
+              <h4 className="mini-heading">来源与版本</h4>
+              {skill.origin === 'remote' && skill.remote ? (
+                <>
+                  <dl className="fact-list">
+                    <div className="fact">
+                      <dt>来源</dt>
+                      <dd>
+                        <span className="fact__strong">{skill.remote.label}</span>
+                      </dd>
+                    </div>
+                    <div className="fact">
+                      <dt>引用</dt>
+                      <dd>
+                        <code>{skill.remote.refLabel || '默认分支'}</code>
+                      </dd>
+                    </div>
+                    {skill.remote.subPath ? (
+                      <div className="fact">
+                        <dt>子目录</dt>
+                        <dd>
+                          <code>{skill.remote.subPath}</code>
+                        </dd>
+                      </div>
+                    ) : null}
+                    <div className="fact">
+                      <dt>版本</dt>
+                      <dd>
+                        <code title={`commit ${skill.remote.commit}`}>{skill.remote.commitShort}</code>
+                        <button
+                          type="button"
+                          className="icon-btn icon-btn--xs fact__copy"
+                          aria-label="复制完整 commit"
+                          title={`复制完整 commit（${skill.remote.commit}）`}
+                          onClick={() => void copyCommit()}
+                        >
+                          <Copy size={12.5} strokeWidth={1.8} aria-hidden="true" />
+                        </button>
+                      </dd>
+                    </div>
+                    <div className="fact">
+                      <dt>最近更新</dt>
+                      <dd title={formatExact(skill.updatedAt)}>{formatDateTime(skill.updatedAt)}</dd>
+                    </div>
+                  </dl>
+                  {skill.statusDetail && !isLocalRetained ? (
+                    <p className="insp-note insp-note--status">{skill.statusDetail}</p>
+                  ) : null}
+                </>
+              ) : skill.ownerScope !== 'global' ? (
+                <dl className="fact-list">
+                  <div className="fact">
+                    <dt>归属</dt>
+                    <dd>工作区「{scopeLabel(snapshot, skill.ownerScope)}」· 项目自己的技能</dd>
+                  </div>
+                  <div className="fact">
+                    <dt>托管</dt>
+                    <dd>目录原地读取；不搬移、不复制、不改写文件</dd>
+                  </div>
+                  <div className="fact">
+                    <dt>刷新</dt>
+                    <dd>不参与自动刷新</dd>
+                  </div>
+                  <div className="fact">
+                    <dt>最近发现</dt>
+                    <dd title={formatExact(skill.updatedAt)}>{formatDateTime(skill.updatedAt)}</dd>
+                  </div>
+                </dl>
+              ) : (
+                <dl className="fact-list">
+                  <div className="fact">
+                    <dt>托管</dt>
+                    <dd>本地托管 · 内容只读，不被改写</dd>
+                  </div>
+                  <div className="fact">
+                    <dt>刷新</dt>
+                    <dd>不参与自动刷新</dd>
+                  </div>
+                  <div className="fact">
+                    <dt>最近发现</dt>
+                    <dd title={formatExact(skill.updatedAt)}>{formatDateTime(skill.updatedAt)}</dd>
+                  </div>
+                </dl>
+              )}
+            </div>
+
+            {skill.duplicates.length > 0 ? (
+              <div className="advanced__group">
+                <div className="insp-heading-row">
+                  <h4 className="mini-heading">重复副本</h4>
+                  <span className="insp-section__hint">{skill.duplicates.length} 处 · 未纳管</span>
+                </div>
+                <p className="advanced__text">以下位置还有同名技能，未纳入管理，SkillShelf 不会修改或删除它们。</p>
+                <ul className="duplicate-list">
+                  {skill.duplicates.map((duplicate) => (
+                    <li key={duplicate.path}>
+                      <code title={duplicate.path}>{duplicate.displayPath}</code>
+                      <span className="stamp stamp--muted">未纳管</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+
+            <p className="insp-foot insp-foot--inline">
+              <span>最后核对 {formatRelative(snapshot.scannedAt)}</span>
+              <span aria-hidden="true">·</span>
+              <span>{app.name} {app.version}</span>
+            </p>
+          </div>
+        ) : null}
+      </section>
+
+      <section className="insp-section insp-fold">
+        <button
+          type="button"
+          className="disclosure"
+          aria-expanded={diagnosticsOpen}
+          aria-controls="insp-diagnostics"
+          onClick={() => setDiagnosticsOpen((open) => !open)}
+        >
+          <ChevronRight
+            size={15}
+            strokeWidth={2}
+            aria-hidden="true"
+            className={cn('disclosure__chevron', diagnosticsOpen && 'is-open')}
           />
           <span>路径与诊断</span>
           <span className="disclosure__hint">本体、激活目标、验证级别</span>
         </button>
-        {advancedOpen ? (
-          <div id="insp-advanced" className="advanced">
+        {diagnosticsOpen ? (
+          <div id="insp-diagnostics" className="advanced">
             <div className="advanced__group">
               <h4 className="mini-heading">本体</h4>
               <div className="path-row">
@@ -784,6 +862,10 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
                       </span>
                     </>
                   ) : null}
+                </p>
+              ) : skill.ownerScope !== 'global' ? (
+                <p className="advanced__text">
+                  工作区「{scopeLabel(snapshot, skill.ownerScope)}」项目目录中的技能，本体保留在原位置，不进入受管书库。
                 </p>
               ) : (
                 <p className="advanced__text">本地目录即本体，没有额外的远端来源路径。</p>
@@ -875,12 +957,6 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
           </div>
         ) : null}
       </section>
-
-      <footer className="insp-foot">
-        <span>最后核对 {formatRelative(snapshot.scannedAt)}</span>
-        <span aria-hidden="true">·</span>
-        <span>{app.name} {app.version}</span>
-      </footer>
 
       <AdoptUpstreamDialog
         issue={adoptIssue}

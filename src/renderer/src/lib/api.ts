@@ -6,10 +6,15 @@ import type {
   AddLocalDirRequest,
   AddWorkspaceRequest,
   AddWorkspaceResult,
+  BatchActivationRequest,
+  BatchActivationResult,
+  BatchRemoveSkillsRequest,
+  BatchRemoveSkillsResult,
   Bootstrap,
   ErrorCode,
   InstallSourceRequest,
   InstallSourceResult,
+  InstallSourceSkillsRequest,
   IpcResult,
   MutationResult,
   OpenPathRequest,
@@ -146,8 +151,14 @@ export const api = {
   previewSource: (input: SourcePreviewRequest): Promise<SourcePreview> => call((b) => b.previewSource(input)),
   installSource: (input: InstallSourceRequest): Promise<InstallSourceResult> => call((b) => b.installSource(input)),
   removeSource: (input: RemoveSourceRequest): Promise<MutationResult> => call((b) => b.removeSource(input)),
+  installSourceSkills: (input: InstallSourceSkillsRequest): Promise<InstallSourceResult> =>
+    call((b) => b.installSourceSkills(input)),
 
   setActivation: (input: ActivationRequest): Promise<ActivationResult> => call((b) => b.setActivation(input)),
+  batchSetActivation: (input: BatchActivationRequest): Promise<BatchActivationResult> =>
+    call((b) => b.batchSetActivation(input)),
+  batchRemoveSkills: (input: BatchRemoveSkillsRequest): Promise<BatchRemoveSkillsResult> =>
+    call((b) => b.batchRemoveSkills(input)),
   undo: (input: UndoRequest): Promise<ActivationResult> => call((b) => b.undo(input)),
   resolveIssue: (input: ResolveIssueRequest): Promise<MutationResult> => call((b) => b.resolveIssue(input)),
 

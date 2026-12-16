@@ -15,13 +15,12 @@ import type {
 } from '@shared/contracts';
 import { api, errorMessage, hasBridge } from './lib/api';
 import { cn } from './lib/cn';
-import { activationKey, issueActionKey } from './lib/derive';
+import { activationKey, collectAttentions, issueActionKey, sourceIssuesForSkill } from './lib/derive';
 import { refreshAllToast, showToneToast } from './lib/toast';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { useThemeSetting } from './hooks/useThemeSetting';
 import {
   RuntimeContext,
-  type InboxTab,
   type IssueResolution,
   type Runtime,
   type View,
@@ -30,7 +29,6 @@ import { TitleBar } from './components/TitleBar';
 import { Sidebar } from './components/Sidebar';
 import { Inventory } from './components/Inventory';
 import { Inspector } from './components/Inspector';
-import { Inbox } from './components/Inbox';
 import { Sources } from './components/Sources';
 import { Settings } from './components/Settings';
 import { CommandPalette } from './components/CommandPalette';
@@ -73,8 +71,6 @@ export default function App() {
   const [view, setView] = useState<View>('inventory');
   const [scopeKey, setScopeKey] = useState<ScopeKey>('global');
   const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null);
-  const [inboxTab, setInboxTab] = useState<InboxTab>('issues');
-  const [focusIssueId, setFocusIssueId] = useState<string | null>(null);
   const [commandOpen, setCommandOpen] = useState(false);
   const [addSourceOpen, setAddSourceOpen] = useState(false);
   const [addWorkspaceOpen, setAddWorkspaceOpen] = useState(false);
@@ -171,7 +167,6 @@ export default function App() {
 
   const goToView = useCallback((next: View) => {
     setView(next);
-    setFocusIssueId(null);
     if (next !== 'inventory') setSelectedSkillId(null);
   }, []);
 
@@ -194,13 +189,6 @@ export default function App() {
       });
     }
   }, [selectedSkillId]);
-
-  const openIssue = useCallback((issueId?: string) => {
-    setInboxTab('issues');
-    setFocusIssueId(issueId ?? null);
-    setSelectedSkillId(null);
-    setView('inbox');
-  }, []);
 
   const focusSearch = useCallback(() => {
     const input = searchInputRef.current;
@@ -295,7 +283,7 @@ export default function App() {
         }「${skill?.name ?? '技能'}」`;
         const title = result.message?.trim() || fallback;
         const context = `${skill?.name ?? '技能'} · ${agent?.name ?? 'Agent'} · ${scopeName}`;
-        // Blast-radius receipt: say where the link was written/removed and when
+        // Blast-radius feedback: say where the link was written/removed and when
         // the Agent is expected to pick the change up, using the verified view.
         const targetPaths = [...new Set((relation?.targets ?? []).map((target) => target.displayPath))];
         const description = [
@@ -372,6 +360,47 @@ export default function App() {
     }
   }, []);
 
+  const recheck = useCallback(
+    async (skillId?: string, options?: { silent?: boolean }): Promise<Snapshot | null> => {
+      const countFor = (snap: Snapshot, id: string): number => {
+        const skill = snap.skills.find((item) => item.id === id);
+        if (!skill) return 0;
+        return collectAttentions(snap, id).length + sourceIssuesForSkill(snap, skill).length;
+      };
+      try {
+        const next = await api.scan();
+        const beforeCount = skillId && snapshotRef.current ? countFor(snapshotRef.current, skillId) : 0;
+        const nextSkill = skillId ? next.skills.find((item) => item.id === skillId) : undefined;
+        const afterCount = skillId && nextSkill ? countFor(next, skillId) : 0;
+        adopt(next);
+        if (options?.silent) {
+          if (skillId && beforeCount > 0 && afterCount === 0 && nextSkill) {
+            toast.success(`已重新检查：${nextSkill.name} 现在没有阻塞了`);
+          }
+          return next;
+        }
+        if (!skillId) {
+          toast.success('已重新检查所有技能', { description: '状态已按当前文件夹更新。' });
+        } else if (!nextSkill) {
+          toast.warning('要检查的技能已不在技能库中');
+        } else if (afterCount === 0) {
+          toast.success(`重新检查完成：${nextSkill.name} 现在没有阻塞了`);
+        } else {
+          toast.warning(`重新检查完成：${nextSkill.name} 还有 ${afterCount} 项需要处理`, {
+            description: '右侧「需要留意」写明了要处理的副本和文件夹。',
+          });
+        }
+        return next;
+      } catch (error) {
+        if (!options?.silent) {
+          toast.error('重新检查没有完成', { description: errorMessage(error, '读取当前文件夹时遇到问题，请稍后重试。') });
+        }
+        return null;
+      }
+    },
+    [adopt],
+  );
+
   const ready = boot === 'ready' && snapshot !== null && appInfo !== null;
 
   // Global keyboard layer: Ctrl/Cmd+K, `/`, and Esc for the docked inspector.
@@ -418,6 +447,15 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [ready, commandOpen, selectedSkillId, isWide, closeInspector, focusSearch]);
 
+  useEffect(() => {
+    if (!ready) return;
+    const onFocus = (): void => {
+      if (selectedSkillId) void recheck(selectedSkillId, { silent: true });
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [ready, recheck, selectedSkillId]);
+
   const runtime = useMemo<Runtime | null>(() => {
     if (!snapshot || !appInfo) return null;
     return {
@@ -427,8 +465,6 @@ export default function App() {
       scopeKey,
       isWide,
       selectedSkillId,
-      inboxTab,
-      focusIssueId,
       refreshingAll,
       pendingActivations,
       pendingIssueActions,
@@ -438,16 +474,15 @@ export default function App() {
       setTheme,
       goToView,
       setScope,
-      setInboxTab,
       openSkill,
       closeInspector,
-      openIssue,
       openAddSource: () => setAddSourceOpen(true),
       openAddWorkspace: () => setAddWorkspaceOpen(true),
       refreshAll,
       setActivation,
       undoActivation,
       resolveIssue,
+      recheck,
       openPath,
     };
   }, [
@@ -457,8 +492,6 @@ export default function App() {
     scopeKey,
     isWide,
     selectedSkillId,
-    inboxTab,
-    focusIssueId,
     refreshingAll,
     pendingActivations,
     pendingIssueActions,
@@ -470,11 +503,11 @@ export default function App() {
     setScope,
     openSkill,
     closeInspector,
-    openIssue,
     refreshAll,
     setActivation,
     undoActivation,
     resolveIssue,
+    recheck,
     openPath,
   ]);
 
@@ -505,7 +538,6 @@ export default function App() {
             <Sidebar />
             <main className="app-main" id="main" ref={mainRef} tabIndex={-1}>
               {view === 'inventory' ? <Inventory searchRef={searchInputRef} /> : null}
-              {view === 'inbox' ? <Inbox /> : null}
               {view === 'sources' ? <Sources /> : null}
               {view === 'settings' ? <Settings /> : null}
             </main>

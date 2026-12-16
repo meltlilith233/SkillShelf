@@ -22,12 +22,11 @@ npm ci
 | `npm run build` | `electron-vite build` → `out/`（main/preload/renderer） |
 | `npm run lint` | ESLint（源码、测试、脚本） |
 | `npm run typecheck` | `tsc --noEmit`，含 renderer 与 E2E 类型 |
-| `npm run test` | Vitest 单元 + 集成（95 个测试）；`npm run test:watch` 监听 |
-| `npm run test:e2e` | 构建后用 Playwright `_electron` 跑真实 Electron E2E（默认不含截图 spec） |
+| `npm run test` | Vitest 单元 + 集成（116 个测试）；`npm run test:watch` 监听 |
+| `npm run test:e2e` | 构建后用 Playwright `_electron` 跑真实 Electron E2E |
 | `npm run verify` | `lint → typecheck → test → test:e2e`；提交前的最小完整门禁 |
-| `npm run screenshots` | 构建并在真实 Electron 中重拍 `docs/screenshots/`（不会进入 `test:e2e`） |
 | `npm run benchmark` | 500 技能/5 Agent 的启动与搜索实测，输出 JSON |
-| `npm run dist:win` | 构建 Windows NSIS 安装包 → `release/SkillShelf-Setup-0.1.0.exe` |
+| `npm run dist:win` | 构建 Windows NSIS 安装包 → `release/SkillShelf-Setup-0.2.0.exe` |
 | `npm run verify:packaged` | 隔离沙箱冒烟 `release/win-unpacked/SkillShelf.exe`；可传任意 `SkillShelf.exe` 路径 |
 | `npm run icons` | 从 `build/icon.svg` 重新生成图标/托盘资源 |
 
@@ -46,7 +45,7 @@ CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 Ubuntu 与 Windo
 7. **持久化**：改 `ConfigState` 时同步 zod schema、`defaultState`、迁移/兼容读取（旧字段可选）与损坏恢复测试；不要只手改类型。
 8. **TS/React**：strict TS，`noUnusedLocals`；React 19 函数组件；不引入新 UI 框架/大依赖前先讨论；样式在现有 CSS 文件与 token 体系内；保持浅/深色与 reduced-motion。
 9. **测试隔离**：测试与脚本不得读写真实用户 home/data。集成测试用 `tests/helpers/fixtures.ts` 的 `createSandbox`；E2E 用 `tests/e2e/helpers/app.ts` 的 `createE2EEnvironment` / `launchApp`；快捷命令不要绕过这些 helper。
-10. **提交与记录**：Conventional Commits 风格（`feat:`、`fix:`、`test:`、`docs:`、`chore:`、`refactor:`）；一个提交只做一件事；用户可见行为变化更新 `CHANGELOG.md` 与相关文档/截图。
+10. **提交与记录**：Conventional Commits 风格（`feat:`、`fix:`、`test:`、`docs:`、`chore:`、`refactor:`）；一个提交只做一件事；用户可见行为变化更新 `CHANGELOG.md` 与相关文档。
 
 ### 测试环境变量（仅测试/自动化）
 
@@ -55,7 +54,7 @@ CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 Ubuntu 与 Windo
 | 变量 | 作用 |
 | --- | --- |
 | `SKILLSHELF_HOME` | 替代系统 home（默认本地发现目录、Agent 全局根与沙箱数据都隔离） |
-| `SKILLSHELF_DATA_DIR` | 替代 `<userData>/data`（`config.json`、`library/`、`cache/git/`） |
+| `SKILLSHELF_DATA_DIR` | 替代 `~/.skillshelf/data`（`config.json`、`library/`、`cache/git/`） |
 | `SKILLSHELF_USER_DATA_DIR` | 替代 Chromium userData/单实例锁目录（E2E 必须） |
 | `SKILLSHELF_DISABLE_AUTO=1` | 关闭启动刷新、每 8s 扫描、每 30s 定时 tick（E2E 确定性） |
 | `SKILLSHELF_GIT_REMOTE_MAP` | JSON `{"owner/repo":"<本地 Git 仓库路径或 URL>"}`；远端夹具/离线镜像用 |
@@ -69,12 +68,11 @@ CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 Ubuntu 与 Windo
 - **集成**（`tests/integration`）：真实临时目录、真实 `git` 与本地夹具；覆盖状态机/竞态/回滚/保留语义。至少覆盖成功、失败保留旧状态、以及重试恢复路径。
 - **E2E**（`tests/e2e`）：真实 Electron + preload/IPC + 真实磁盘；断言真实链接、真实刷新结果、键盘路径与无 console/pageerror。UI 改动请跑 `tests/e2e` 全量，而不只运行单个 spec。
 - **打包冒烟**：改动 main/preload/资源/electron-builder 后运行 `npm run dist:win`，再用 `node scripts/verify-packaged.mjs <安装后的 SkillShelf.exe>` 验证 `app.isPackaged`、图标资源、真实激活与关闭到托盘。
-- **性能**：改列表渲染、扫描或搜索时跑 `npm run benchmark` 并更新 [docs/PERFORMANCE.md](docs/PERFORMANCE.md) 的结果与日期；`large-shelf.spec.ts` 必须继续通过。
+- **性能**：改列表渲染、扫描或搜索时跑 `npm run benchmark` 并更新 [docs/PERFORMANCE.md](docs/PERFORMANCE.md) 的结果与说明；`large-shelf.spec.ts` 必须继续通过。
 
 ### 调试小贴士
 
 - E2E 失败时的截图、trace 在 `test-results/`（已忽略）；`npx playwright show-trace <trace.zip>` 查看。
-- `tests/e2e/screenshots.spec.ts` 默认被 `playwright.config.ts` 的 `testIgnore` 排除；仅 `npm run screenshots`（或设置 `SKILLSHELF_CAPTURE_SCREENSHOTS=1` 后显式指定该 spec）会运行。它会用真实 Git 夹具与真实 UI 生成 7 张 1440×900 截图。
 - `tests/e2e/large-shelf.spec.ts` 会写 500 个小技能再启动 Electron，约 4 秒；它验证 >80 行虚拟化窗口与精确计数。
 - 手工检查打包应用：`release/win-unpacked/SkillShelf.exe` 可直接运行；无隔离环境时会使用真实用户数据，调试沙箱请用 `node scripts/verify-packaged.mjs` 或在临时 shell 中设置上面的 `SKILLSHELF_*` 变量。
 
@@ -85,18 +83,18 @@ CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 Ubuntu 与 Windo
 - [ ] 改动符合 [REQUIREMENTS.md](REQUIREMENTS.md) 的范围；没有新增技能创作/编辑/预览/执行或浏览器管理端入口。
 - [ ] 与不变量 I1–I8 一致；需要破坏性/覆盖本地改动的动作有确认，常规激活可撤销。
 - [ ] 新增/修改的行为有对应测试；测试不触碰真实用户目录；`npm run verify` 全绿。
-- [ ] UI 变化已检查浅色、深色、键盘焦点、Esc/焦点归还、窄窗与 reduced-motion；必要时更新截图。
+- [ ] UI 变化已检查浅色、深色、键盘焦点、Esc/焦点归还、窄窗与 reduced-motion；常规 E2E 全量通过。
 - [ ] `README.md`、`docs/ARCHITECTURE.md`、`docs/ADAPTERS.md`、`docs/PERFORMANCE.md`、`CHANGELOG.md` 与 `AGENTS.md` 中受影响的描述已更新。
 - [ ] 没有个人路径、token、密钥、调试输出、TODO 残留或未忽略的构建产物；`git status` 干净（`out/`、`release/`、`test-results/` 已忽略）。
 
 ## 提交、PR 与发布
 
 1. 从 `main` 切分支，小步提交；提交信息说明“为什么/改变了什么”，不要只写 “fix”。
-2. PR 描述包含：问题/动机、行为变化、验证命令与结果、已知限制/后续。UI 改动附前后截图或说明已重拍。
+2. PR 描述包含：问题/动机、行为变化、验证命令与结果、已知限制/后续。
 3. 合并前 CI 必须通过；维护者至少检查一次真实 Electron 流程（或 E2E 全量 + 手动/打包冒烟）。
 4. 发布：
    - 更新 `package.json` 版本（SemVer）与 `CHANGELOG.md`，核对 README 的版本/验证数字。
-   - `npm ci && npm run verify`；`npm run screenshots` 确认截图仍准确；`npm run benchmark` 如需更新性能数据。
+   - `npm ci && npm run verify`；`npm run benchmark` 如需更新性能数据。
    - `npm run dist:win` → 生成 `release/SkillShelf-Setup-<version>.exe` 与 `release/SHA256SUMS.txt`；用真实安装/卸载路径做一次冒烟（`verify:packaged` 可传已安装 exe 路径）；确认没有遗留快捷方式/安装目录。
    - 打 `v<version>` tag，按 CI artifact 或 Release 上传安装包与校验和；同步发布说明。
    - 发布前请确保有网络/凭据的环境补验真实 GitHub（含私有仓库）与对应 macOS/Linux 包。

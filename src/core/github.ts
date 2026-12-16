@@ -104,7 +104,7 @@ export function parseGithubReference(input: string): ParsedGithubReference {
     if (segments.length !== 2) {
       throw new AppError(
         'VALIDATION',
-        '简写格式应为 owner/repo；如需指定分支或子目录，请使用完整的 GitHub /tree/ 链接，或展开“分支与子目录”手动填写。',
+        '简写格式应为 owner/repo；如需指定分支或标签，请使用完整的 GitHub /tree/ 链接，或展开“高级选项”手动填写。',
       );
     }
   }

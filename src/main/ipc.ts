@@ -1,4 +1,5 @@
 import { dialog, ipcMain, shell, type BrowserWindow, type OpenDialogOptions } from 'electron';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
 import {
@@ -11,7 +12,7 @@ import {
   type Snapshot,
 } from '@shared/contracts';
 import { AppError, asIpcResult } from '../core/errors';
-import { pathKey } from '../core/paths';
+import { pathKey, resolveKnownSkillPath } from '../core/paths';
 import type { SkillshelfService } from '../core/service';
 
 export interface IpcContext {
@@ -36,6 +37,23 @@ const activationSchema = z.object({
   agentId: z.string(),
   scopeKey: z.string(),
   enabled: z.boolean(),
+});
+
+const installSourceSkillsSchema = z.object({
+  sourceId: z.string(),
+  selectedNames: z.array(z.string()),
+});
+
+const batchActivationSchema = z.object({
+  skillIds: z.array(z.string()),
+  agentIds: z.array(z.string()),
+  scopeKey: z.string(),
+  enabled: z.boolean(),
+});
+
+const batchRemoveSkillsSchema = z.object({
+  skillIds: z.array(z.string()),
+  includeLocalChanges: z.boolean().optional(),
 });
 
 const undoSchema = z.object({ undoToken: z.string() });
@@ -64,7 +82,7 @@ const addCustomAgentSchema = z.object({
 });
 const removeCustomAgentSchema = z.object({ agentId: z.string() });
 const updateSettingsSchema = z.object({
-  refreshIntervalMinutes: z.number().optional(),
+  refreshIntervalMinutes: z.number().int().min(0).optional(),
   closeToTray: z.boolean().optional(),
   theme: z.enum(['system', 'light', 'dark']).optional(),
 });
@@ -77,6 +95,7 @@ const openPathSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('local-dir'), path: z.string() }),
   z.object({ kind: z.literal('skill'), skillId: z.string() }),
   z.object({ kind: z.literal('workspace'), workspaceId: z.string() }),
+  z.object({ kind: z.literal('conflict'), skillId: z.string(), path: z.string() }),
 ]);
 
 function parse<T>(schema: z.ZodType<T>, raw: unknown): T {
@@ -106,9 +125,14 @@ export function registerIpc(context: IpcContext): void {
   handle(IPC_CHANNELS.previewSource, (raw) => service.previewSource(parse(previewSchema, raw)));
   handle(IPC_CHANNELS.installSource, (raw) => service.installSource(parse(installSchema, raw)));
   handle(IPC_CHANNELS.removeSource, (raw) => service.removeSource(parse(removeSourceSchema, raw)));
+  handle(IPC_CHANNELS.installSourceSkills, (raw) =>
+    service.installSourceSkills(parse(installSourceSkillsSchema, raw)),
+  );
   handle(IPC_CHANNELS.setActivation, (raw): Promise<ActivationResult> =>
     service.setActivation(parse(activationSchema, raw)),
   );
+  handle(IPC_CHANNELS.batchSetActivation, (raw) => service.setBatchActivation(parse(batchActivationSchema, raw)));
+  handle(IPC_CHANNELS.batchRemoveSkills, (raw) => service.removeSkills(parse(batchRemoveSkillsSchema, raw)));
   handle(IPC_CHANNELS.undo, (raw): Promise<ActivationResult> => service.undo(parse(undoSchema, raw)));
   handle(IPC_CHANNELS.resolveIssue, (raw): Promise<MutationResult> =>
     service.resolveIssue(parse(resolveIssueSchema, raw)),
@@ -136,16 +160,29 @@ export function registerIpc(context: IpcContext): void {
     const snapshot = await service.getSnapshot();
     let target: string | undefined;
     if (input.kind === 'data') target = service.dataDir;
-    else if (input.kind === 'default-local') target = service.defaultLocalDir;
-    else if (input.kind === 'local-dir') {
+    else if (input.kind === 'default-local') {
+      target = service.defaultLocalDir;
+      await fs.mkdir(target, { recursive: true });
+    } else if (input.kind === 'local-dir') {
       target = snapshot.localDirs.find((dir) => pathKey(dir.path) === pathKey(input.path))?.path;
     } else if (input.kind === 'skill') {
       target = snapshot.skills.find((skill) => skill.id === input.skillId)?.homePath;
     } else if (input.kind === 'workspace') {
       target = snapshot.workspaces.find((workspace) => workspace.id === input.workspaceId)?.path;
+    } else if (input.kind === 'conflict') {
+      target = resolveKnownSkillPath(snapshot, input.skillId, input.path);
     }
     if (!target) throw new AppError('NOT_FOUND', '要打开的目录已不存在。');
     if (!path.isAbsolute(target)) throw new AppError('VALIDATION', '目录路径不合法。');
+    if (input.kind === 'conflict') {
+      try {
+        await fs.lstat(target);
+      } catch {
+        throw new AppError('NOT_FOUND', '要处理的位置已经不存在，请重新检查。');
+      }
+      shell.showItemInFolder(target);
+      return;
+    }
     const error = await shell.openPath(target);
     if (error) throw new AppError('FS_ERROR', `无法打开文件夹：${error}`);
   });

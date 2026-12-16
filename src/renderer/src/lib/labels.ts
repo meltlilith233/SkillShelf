@@ -3,9 +3,6 @@ import type {
   IssueActionId,
   IssueKind,
   IssueSeverity,
-  ReceiptChangeKind,
-  RefreshOutcome,
-  RefreshTrigger,
   SkillStatus,
   SourceLastStatus,
   ThemeSetting,
@@ -58,12 +55,6 @@ export const SEVERITY_LABELS: Record<IssueSeverity, string> = {
   info: '提示',
 };
 
-export const SEVERITY_GROUP_LABELS: Record<IssueSeverity, string> = {
-  error: '优先处理',
-  warning: '需要留意',
-  info: '供参考',
-};
-
 export const ISSUE_KIND_LABELS: Record<IssueKind, string> = {
   drift: '本地改动',
   conflict: '刷新冲突',
@@ -72,6 +63,7 @@ export const ISSUE_KIND_LABELS: Record<IssueKind, string> = {
   'upstream-removed': '上游已移除',
   'activation-broken': '投影损坏',
   'activation-blocked': '投影被阻塞',
+  'workspace-adoption': '工作区技能迁移',
 };
 
 export const ISSUE_ACTION_FALLBACK: Record<IssueActionId, string> = {
@@ -81,6 +73,8 @@ export const ISSUE_ACTION_FALLBACK: Record<IssueActionId, string> = {
   acknowledge: '知道了',
   'retry-activation': '重试投影',
   'forget-activation': '移除记录',
+  'restore-to-workspace': '还回工作区',
+  'keep-in-global': '留在全局书库',
 };
 
 export const SOURCE_STATUS_LABELS: Record<SourceLastStatus, string> = {
@@ -88,29 +82,6 @@ export const SOURCE_STATUS_LABELS: Record<SourceLastStatus, string> = {
   attention: '需留意',
   failed: '失败',
   never: '尚未检查',
-};
-
-export const RECEIPT_OUTCOME_LABELS: Record<RefreshOutcome, string> = {
-  updated: '有更新',
-  'up-to-date': '已是最新',
-  attention: '需留意',
-  failed: '失败',
-};
-
-export const RECEIPT_TRIGGER_LABELS: Record<RefreshTrigger, string> = {
-  startup: '启动时',
-  schedule: '定时',
-  manual: '手动',
-};
-
-export const RECEIPT_CHANGE_LABELS: Record<ReceiptChangeKind, string> = {
-  updated: '已更新',
-  removed: '上游已移除',
-  kept: '保留本地',
-  failed: '失败',
-  skipped: '已跳过',
-  'new-upstream': '上游新增',
-  'no-change': '无变化',
 };
 
 export const DIAGNOSTIC_LABELS: Record<DiagnosticCode, string> = {

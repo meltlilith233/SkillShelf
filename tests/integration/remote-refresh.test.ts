@@ -61,7 +61,7 @@ async function installAlpha(extra: { enableClaude?: boolean } = {}) {
 }
 
 function openIssue(snapshot: Snapshot, skillId: string, kind?: string) {
-  return snapshot.inbox.issues.find(
+  return snapshot.issues.find(
     (issue) => issue.status === 'open' && issue.skillId === skillId && (!kind || issue.kind === kind),
   );
 }
@@ -102,7 +102,7 @@ describe('remote preview and installation', () => {
     expect(source.installedSkillNames).toEqual(['beta-skill']);
     expect(source.lastCommit).toBe(preview.commit);
     expect(source.uninstalledUpstreamCount).toBe(1);
-    expect(installed.snapshot.inbox.issues).toHaveLength(0);
+    expect(installed.snapshot.issues).toHaveLength(0);
   });
 
   it('supports tree URLs and explicit subpaths, including a root-level skill repository', async () => {
@@ -111,8 +111,11 @@ describe('remote preview and installation', () => {
     });
     expect(treePreview.subPath).toBe('skills/alpha');
     expect(treePreview.resolvedRef).toBe('main');
-    expect(treePreview.candidates).toHaveLength(1);
-    expect(treePreview.candidates[0]).toMatchObject({ name: 'alpha-skill', pathInSource: 'skills/alpha' });
+    // The source always covers the whole repository; the subpath is only a selection hint.
+    expect(treePreview.candidates.map((candidate) => candidate.name).sort()).toEqual(['alpha-skill', 'beta-skill']);
+    expect(treePreview.candidates.find((candidate) => candidate.name === 'alpha-skill')).toMatchObject({
+      pathInSource: 'skills/alpha',
+    });
 
     const rootRepo = await GitFixture.create(path.join(box.root, 'root-skill-origin'));
     await rootRepo.write(
@@ -161,12 +164,12 @@ describe('remote preview and installation', () => {
     void gamma;
     await repo.commit('add gamma');
     const refreshed = await box.service.refreshSource(sourceId, 'manual');
-    const receipt = refreshed.receipts[0]!;
-    expect(receipt.changes.some((change) => change.kind === 'new-upstream')).toBe(true);
-    expect(receipt.title).toContain('新增');
+    const report = refreshed.reports[0]!;
+    expect(report.changes.some((change) => change.kind === 'new-upstream')).toBe(true);
+    expect(report.title).toContain('新增');
     expect(refreshed.snapshot.skills.map((skill) => skill.name)).toEqual(['alpha-skill']);
     expect(refreshed.snapshot.sources[0]!.uninstalledUpstreamCount).toBe(2);
-    expect(refreshed.snapshot.inbox.issues).toHaveLength(0);
+    expect(refreshed.snapshot.issues).toHaveLength(0);
     expect(refreshed.snapshot.skills.some((skill) => skill.name === 'gamma-skill')).toBe(false);
 
     const preview = await box.service.previewSource({ reference: SOURCE_REFERENCE });
@@ -190,26 +193,24 @@ describe('remote preview and installation', () => {
 });
 
 describe('clean refresh, drift protection and conflict resolution', () => {
-  it('updates the Home in place, leaves active links intact, and records clean receipts', async () => {
+  it('updates the Home in place, leaves active links intact, and records clean reports', async () => {
     const { sourceId, skill } = await installAlpha({ enableClaude: true });
     const target = path.join(box.home, '.claude', 'skills', 'alpha-skill');
     const linkBefore = await fs.realpath(target);
 
     const clean = await box.service.refreshSource(sourceId, 'manual');
-    expect(clean.receipts[0]).toMatchObject({ outcome: 'up-to-date', title: '检查完成，无变更' });
-    expect(clean.snapshot.inbox.issues.filter((issue) => issue.status === 'open')).toHaveLength(0);
-    expect(clean.snapshot.inbox.receipts).toHaveLength(1);
-    expect(clean.snapshot.inbox.receipts[0]!.summary).toContain('demo/skills');
+    expect(clean.reports[0]).toMatchObject({ outcome: 'up-to-date', title: '检查完成，无变更' });
+    expect(clean.snapshot.issues.filter((issue) => issue.status === 'open')).toHaveLength(0);
 
     await repo.write('skills/alpha/SKILL.md', (await fs.readFile(path.join(repo.dir, 'skills/alpha/SKILL.md'), 'utf8')).replace('Fixture body', 'Updated body'));
     await repo.write('skills/alpha/references/tips.md', 'tips v2\n');
     await repo.write('skills/alpha/new-file.txt', 'brand new\n');
     const newCommit = await repo.commit('update alpha');
     const refreshed = await box.service.refreshSource(sourceId, 'manual');
-    const receipt = refreshed.receipts[0]!;
-    expect(receipt.outcome).toBe('updated');
-    expect(receipt.title).toBe('1 个技能已更新');
-    expect(receipt.changes[0]).toMatchObject({ kind: 'updated', skillName: 'alpha-skill' });
+    const report = refreshed.reports[0]!;
+    expect(report.outcome).toBe('updated');
+    expect(report.title).toBe('1 个技能已更新');
+    expect(report.changes[0]).toMatchObject({ kind: 'updated', skillName: 'alpha-skill' });
     const updated = refreshed.snapshot.skills.find((item) => item.id === skill.id)!;
     expect(updated.status).toBe('ready');
     expect(updated.remote?.commit).toBe(newCommit);
@@ -221,7 +222,7 @@ describe('clean refresh, drift protection and conflict resolution', () => {
       visible: true,
       status: 'available',
     });
-    expect(refreshed.snapshot.inbox.issues.filter((issue) => issue.status === 'open')).toHaveLength(0);
+    expect(refreshed.snapshot.issues.filter((issue) => issue.status === 'open')).toHaveLength(0);
     expect(refreshed.snapshot.sources[0]!.lastCommit).toBe(newCommit);
   });
 
@@ -234,9 +235,9 @@ describe('clean refresh, drift protection and conflict resolution', () => {
     expect(driftIssue.actions.map((action) => action.id)).toEqual(['keep-local', 'adopt-upstream']);
 
     const refreshed = await box.service.refreshSource(sourceId, 'manual');
-    expect(refreshed.receipts[0]!.outcome).toBe('attention');
-    expect(refreshed.receipts[0]!.title).toBe('本地改动已保护');
-    expect(refreshed.receipts[0]!.changes[0]!.kind).toBe('kept');
+    expect(refreshed.reports[0]!.outcome).toBe('attention');
+    expect(refreshed.reports[0]!.title).toBe('本地改动已保护');
+    expect(refreshed.reports[0]!.changes[0]!.kind).toBe('kept');
     expect(await fs.readFile(path.join(skill.homePath, 'notes.md'), 'utf8')).toBe('my local notes\n');
     expect(openIssue(refreshed.snapshot, skill.id, 'drift')).toBeDefined();
 
@@ -244,17 +245,17 @@ describe('clean refresh, drift protection and conflict resolution', () => {
     const keptSkill = kept.snapshot.skills.find((item) => item.id === skill.id)!;
     expect(keptSkill.status).toBe('local-retained');
     expect(keptSkill.statusDetail).toContain('自动更新已暂停');
-    expect(kept.snapshot.inbox.issues.some((issue) => issue.skillId === skill.id && issue.status === 'open')).toBe(false);
+    expect(kept.snapshot.issues.some((issue) => issue.skillId === skill.id && issue.status === 'open')).toBe(false);
     expect(await fs.readFile(path.join(skill.homePath, 'notes.md'), 'utf8')).toBe('my local notes\n');
 
     // A future upstream change is skipped while local content is retained.
     await repo.write('skills/alpha/notes.md', 'upstream new notes\n');
     await repo.commit('upstream notes change');
     const skipped = await box.service.refreshSource(sourceId, 'manual');
-    expect(skipped.receipts[0]!.changes.some((change) => change.kind === 'skipped')).toBe(true);
+    expect(skipped.reports[0]!.changes.some((change) => change.kind === 'skipped')).toBe(true);
     expect(await fs.readFile(path.join(skill.homePath, 'notes.md'), 'utf8')).toBe('my local notes\n');
     expect(skipped.snapshot.skills.find((item) => item.id === skill.id)?.status).toBe('local-retained');
-    expect(skipped.snapshot.inbox.issues.some((issue) => issue.skillId === skill.id && issue.status === 'open')).toBe(false);
+    expect(skipped.snapshot.issues.some((issue) => issue.skillId === skill.id && issue.status === 'open')).toBe(false);
   });
 
   it('flags a conflict when upstream and local both changed, then adopts upstream after explicit resolution', async () => {
@@ -264,9 +265,9 @@ describe('clean refresh, drift protection and conflict resolution', () => {
     await repo.write('skills/alpha/references/tips.md', 'tips v3\n');
     await repo.commit('upstream competing edit');
     const refreshed = await box.service.refreshSource(sourceId, 'manual');
-    const receipt = refreshed.receipts[0]!;
-    expect(receipt.outcome).toBe('attention');
-    expect(receipt.changes[0]!.kind).toBe('kept');
+    const report = refreshed.reports[0]!;
+    expect(report.outcome).toBe('attention');
+    expect(report.changes[0]!.kind).toBe('kept');
     const skillAfter = refreshed.snapshot.skills.find((item) => item.id === skill.id)!;
     expect(skillAfter.status).toBe('conflict');
     expect(await fs.readFile(path.join(skill.homePath, 'notes.md'), 'utf8')).toBe('local competing edit\n');
@@ -280,9 +281,8 @@ describe('clean refresh, drift protection and conflict resolution', () => {
     expect(finalSkill.status).toBe('ready');
     expect(await fs.readFile(path.join(skill.homePath, 'notes.md'), 'utf8')).toBe('upstream competing edit\n');
     expect(await fs.readFile(path.join(skill.homePath, 'references/tips.md'), 'utf8')).toBe('tips v3\n');
-    expect(adopted.snapshot.inbox.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(false);
+    expect(adopted.snapshot.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(false);
     expect(adopted.message).toContain('缓存');
-    expect(adopted.snapshot.inbox.receipts[0]!.title).toBe('已采用上游版本');
     expect(adopted.snapshot.effective[skill.id]!['claude-code']!.global.visible).toBe(true);
   });
 
@@ -296,7 +296,7 @@ describe('clean refresh, drift protection and conflict resolution', () => {
     snapshot = adopted.snapshot;
     expect(snapshot.skills.find((item) => item.id === skill.id)?.status).toBe('ready');
     expect(await fs.readFile(path.join(skill.homePath, 'notes.md'), 'utf8')).toBe('alpha notes\n');
-    expect(snapshot.inbox.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(false);
+    expect(snapshot.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(false);
   });
 });
 
@@ -307,8 +307,8 @@ describe('invalid updates, removals and source failures', () => {
     await repo.write('skills/alpha/SKILL.md', '---\nname: alpha-skill\n---\n\nmissing description\n');
     await repo.commit('invalid update');
     const failed = await box.service.refreshSource(sourceId, 'manual');
-    expect(failed.receipts[0]!.outcome).toBe('attention');
-    expect(failed.receipts[0]!.changes[0]!.kind).toBe('failed');
+    expect(failed.reports[0]!.outcome).toBe('attention');
+    expect(failed.reports[0]!.changes[0]!.kind).toBe('failed');
     const failedSkill = failed.snapshot.skills.find((item) => item.id === skill.id)!;
     expect(failedSkill.status).toBe('update-failed');
     expect(failedSkill.statusDetail).toContain('上一版本');
@@ -328,7 +328,7 @@ describe('invalid updates, removals and source failures', () => {
     expect(fixed.status).toBe('ready');
     expect(fixed.description).toBe('Fixed upstream description.');
     expect(await fs.readFile(path.join(skill.homePath, 'SKILL.md'), 'utf8')).toContain('Fixed upstream description.');
-    expect(recovered.snapshot.inbox.issues.some((item) => item.skillId === skill.id && item.status === 'open')).toBe(false);
+    expect(recovered.snapshot.issues.some((item) => item.skillId === skill.id && item.status === 'open')).toBe(false);
   });
 
   it('retains and marks an upstream-removed skill without deleting it, and stays quiet after acknowledgement', async () => {
@@ -336,8 +336,8 @@ describe('invalid updates, removals and source failures', () => {
     await repo.remove('skills/alpha');
     await repo.commit('remove alpha upstream');
     const refreshed = await box.service.refreshSource(sourceId, 'manual');
-    expect(refreshed.receipts[0]!.changes.some((change) => change.kind === 'removed')).toBe(true);
-    expect(refreshed.receipts[0]!.outcome).toBe('attention');
+    expect(refreshed.reports[0]!.changes.some((change) => change.kind === 'removed')).toBe(true);
+    expect(refreshed.reports[0]!.outcome).toBe('attention');
     const removed = refreshed.snapshot.skills.find((item) => item.id === skill.id)!;
     expect(removed.status).toBe('upstream-removed');
     expect(await pathExists(path.join(skill.homePath, 'SKILL.md'))).toBe(true);
@@ -348,11 +348,11 @@ describe('invalid updates, removals and source failures', () => {
     expect(issue.actions.map((action) => action.id)).toEqual(['acknowledge']);
 
     const acknowledged = await box.service.resolveIssue({ issueId: issue.id, action: 'acknowledge' });
-    expect(acknowledged.snapshot.inbox.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(false);
+    expect(acknowledged.snapshot.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(false);
     const rescanned = await box.service.scan();
-    expect(rescanned.inbox.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(false);
+    expect(rescanned.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(false);
     const refreshedAgain = await box.service.refreshSource(sourceId, 'manual');
-    expect(refreshedAgain.snapshot.inbox.issues.some((item) => item.skillId === skill.id && item.status === 'open')).toBe(false);
+    expect(refreshedAgain.snapshot.issues.some((item) => item.skillId === skill.id && item.status === 'open')).toBe(false);
 
     // Upstream restores the skill with new content: it syncs again and clears the marker.
     await repo.skill('skills', 'alpha', { name: 'alpha-skill', description: 'Restored alpha.' });
@@ -369,14 +369,14 @@ describe('invalid updates, removals and source failures', () => {
     const originAway = path.join(box.root, 'origin-temporarily-away-failure');
     await fs.rename(repo.dir, originAway);
     const failed = await box.service.refreshSource(sourceId, 'manual');
-    expect(failed.receipts[0]).toMatchObject({ outcome: 'failed', title: '无法检查来源' });
+    expect(failed.reports[0]).toMatchObject({ outcome: 'failed', title: '无法检查来源' });
     const failedSource = failed.snapshot.sources[0]!;
     expect(failedSource.lastStatus).toBe('failed');
     expect(failedSource.lastError).toBeTruthy();
     expect(failed.snapshot.skills.map((item) => item.name)).toEqual(['alpha-skill']);
     expect(await fs.readFile(path.join(skill.homePath, 'SKILL.md'), 'utf8')).toBe(originalHome);
     expect(failed.snapshot.effective[skill.id]!['claude-code']!.global.visible).toBe(true);
-    const issue = failed.snapshot.inbox.issues.find(
+    const issue = failed.snapshot.issues.find(
       (item) => item.status === 'open' && item.kind === 'source-failed' && item.sourceId === sourceId,
     )!;
     expect(issue.actions.map((action) => action.id)).toEqual(['retry-refresh', 'acknowledge']);
@@ -384,7 +384,7 @@ describe('invalid updates, removals and source failures', () => {
     await fs.rename(originAway, repo.dir);
     const retried = await box.service.resolveIssue({ issueId: issue.id, action: 'retry-refresh' });
     expect(retried.snapshot.sources[0]!.lastStatus).not.toBe('failed');
-    expect(retried.snapshot.inbox.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(false);
+    expect(retried.snapshot.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(false);
     expect(retried.snapshot.skills.find((item) => item.id === skill.id)?.status).toBe('ready');
   });
 
@@ -403,6 +403,6 @@ describe('invalid updates, removals and source failures', () => {
     expect(removed.snapshot.activations).toHaveLength(0);
     expect(await pathExists(skill.homePath)).toBe(false);
     expect(await pathExists(target)).toBe(false);
-    expect(removed.snapshot.inbox.issues.some((item) => item.status === 'open' && item.skillId === skill.id)).toBe(false);
+    expect(removed.snapshot.issues.some((item) => item.status === 'open' && item.skillId === skill.id)).toBe(false);
   });
 });

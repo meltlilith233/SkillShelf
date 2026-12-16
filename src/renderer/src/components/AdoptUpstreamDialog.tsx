@@ -1,10 +1,10 @@
-import type { InboxIssue } from '@shared/contracts';
+import type { Issue } from '@shared/contracts';
 import { ConfirmDialog } from './ConfirmDialog';
 
 interface AdoptUpstreamDialogProps {
-  issue: InboxIssue | null;
+  issue: Issue | null;
   onClose: () => void;
-  onConfirm: (issue: InboxIssue) => void;
+  onConfirm: (issue: Issue) => void;
 }
 
 /** Shared confirmation before overwriting local edits with the upstream version. */

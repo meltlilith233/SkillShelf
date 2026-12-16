@@ -82,6 +82,7 @@ const THEME_OPTIONS: { value: ThemeSetting; icon: typeof Sun }[] = [
 const INTERVAL_PRESETS = [15, 30, 60, 120];
 
 function intervalOptionLabel(minutes: number): string {
+  if (minutes === 0) return '关闭（仅手动刷新）';
   if (minutes === 15) return '每 15 分钟';
   if (minutes === 30) return '每 30 分钟';
   if (minutes === 60) return '每 1 小时';
@@ -119,9 +120,9 @@ export function Settings() {
   const customDirs = snapshot.localDirs.filter((dir) => !dir.isDefault);
 
   const intervalOptions = Array.from(
-    new Set([...INTERVAL_PRESETS, snapshot.settings.refreshIntervalMinutes]),
+    new Set([0, ...INTERVAL_PRESETS, snapshot.settings.refreshIntervalMinutes]),
   )
-    .filter((value) => Number.isFinite(value) && value > 0)
+    .filter((value) => Number.isFinite(value) && (value === 0 || value >= 5))
     .sort((a, b) => a - b);
   const diagnostics = snapshot.diagnostics.slice(0, 6);
 
@@ -140,7 +141,8 @@ export function Settings() {
 
   const changeInterval = (value: number): void => {
     if (!Number.isFinite(value) || value === snapshot.settings.refreshIntervalMinutes) return;
-    void saveSetting('interval', { refreshIntervalMinutes: value }, `自动刷新间隔已改为${formatRefreshInterval(value)}`);
+    const message = value === 0 ? '自动刷新已关闭' : `自动刷新间隔已改为${formatRefreshInterval(value)}`;
+    void saveSetting('interval', { refreshIntervalMinutes: value }, message);
   };
 
   const browseDir = async (): Promise<void> => {
@@ -270,7 +272,7 @@ export function Settings() {
         <Section
           id="settings-background"
           title="后台运行"
-          intro={<p>刷新在后台安静进行；只有当需要你决定时，才会出现在收件箱。</p>}
+          intro={<p>远端刷新默认由你手动触发；需要定时检查时，再打开自动刷新。</p>}
         >
           <div className="setting-list">
             <div className="setting-row">
@@ -279,7 +281,7 @@ export function Settings() {
                   关闭窗口后驻留系统托盘
                 </label>
                 <p id="setting-tray-desc" className="setting-desc">
-                  关闭窗口只是隐藏到托盘，自动刷新与收件箱继续在后台运行。完全退出后停止，下次启动时会补做一次刷新。
+                  关闭窗口只是隐藏到托盘，后台扫描与已开启的自动刷新继续运行。完全退出后停止。
                 </p>
               </div>
               <Switch.Root
@@ -306,7 +308,7 @@ export function Settings() {
                   自动刷新间隔
                 </label>
                 <p id="setting-interval-desc" className="setting-desc">
-                  按此间隔检查远端来源并更新本体。有本地改动时不会静默覆盖，会留下待处理项。
+                  默认关闭。选择间隔后，会按此间隔检查远端来源并更新本体；有本地改动时不会静默覆盖，会留下待处理项。
                 </p>
               </div>
               <label className="select-field select-field--setting">
@@ -684,7 +686,7 @@ export function Settings() {
               <li>
                 <HardDrive size={16} strokeWidth={1.7} aria-hidden="true" />
                 <span>
-                  <strong>本地优先</strong> 库存、来源、激活与回执都保存在本机，除访问 GitHub 外不发起网络请求。
+                  <strong>本地优先</strong> 库存、来源、激活记录与缓存都保存在本机，除访问 GitHub 外不发起网络请求。
                 </span>
               </li>
               <li>

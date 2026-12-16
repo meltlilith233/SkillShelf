@@ -22,7 +22,7 @@ const assert = (condition, message) => {
 await fs.access(executablePath);
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'skillshelf-packaged-')));
 const home = path.join(root, 'home');
-const skillsDir = path.join(home, 'Skills');
+const skillsDir = path.join(home, '.agents', 'skills');
 const data = path.join(root, 'data');
 const userData = path.join(root, 'user-data');
 await fs.mkdir(skillsDir, { recursive: true });
@@ -72,7 +72,7 @@ try {
     return result.data.app;
   });
   assert(info.isPackaged === true, 'Packaged app did not report app.isPackaged=true');
-  assert(info.version === '0.1.0', `Unexpected app version: ${info.version}`);
+  assert(info.version === '0.2.0', `Unexpected app version: ${info.version}`);
   assert(await page.getByText('packaged-smoke', { exact: true }).isVisible(), 'First-run inventory is missing');
 
   const bookmark = page.getByRole('button', { name: /Claude · packaged-smoke：未启用/ });

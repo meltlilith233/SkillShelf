@@ -38,32 +38,6 @@ export function ShelfEmptyArt({ className }: ArtProps) {
   );
 }
 
-/** Quiet inbox: a sealed letter with a small seal and a sprig. */
-export function InboxQuietArt({ className }: ArtProps) {
-  return (
-    <svg
-      className={cn('empty-art', className)}
-      viewBox="0 0 230 150"
-      fill="none"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <g strokeLinecap="round" strokeLinejoin="round">
-        <path d="M36 117h158" stroke="var(--line-strong)" strokeWidth="1.5" />
-        <rect x="65" y="65" width="92" height="52" rx="6" fill="var(--surface)" stroke="var(--ink-3)" strokeWidth="1.5" />
-        <path d="M67 69l44 31 44-31" stroke="var(--ink-3)" strokeWidth="1.5" />
-        <circle cx="111" cy="96" r="8.5" fill="var(--accent-soft)" stroke="var(--accent)" strokeWidth="1.3" />
-        <path d="M107.6 96l2.6 2.6 4.2-4.8" stroke="var(--accent)" strokeWidth="1.6" />
-        <path d="M161 86c5-13 13-21 25-25M165 92c-1-11 2-20 8-27" stroke="var(--green-ink)" strokeWidth="1.5" opacity=".7" />
-        <path d="M61 52c9-4 16-4 24 0" stroke="var(--ink-4)" strokeWidth="1.4" opacity=".6" />
-        <circle cx="188" cy="53" r="2.2" fill="var(--accent)" />
-        <circle cx="53" cy="76" r="1.6" fill="var(--accent)" opacity=".55" />
-        <circle cx="180" cy="98" r="1.4" fill="var(--green-ink)" opacity=".55" />
-      </g>
-    </svg>
-  );
-}
-
 /** Remote sources: a closed book with a ribbon and a rising branch. */
 export function SourcesEmptyArt({ className }: ArtProps) {
   return (

@@ -4,18 +4,13 @@ import writeFileAtomic from 'write-file-atomic';
 import { z } from 'zod';
 import type {
   ActivationHealth,
-  InboxIssue,
+  Issue,
   IssueAction,
-  RefreshReceipt,
   SettingsView,
   SourceLastStatus,
   ThemeSetting,
 } from '@shared/contracts';
-import {
-  DEFAULT_REFRESH_INTERVAL_MINUTES,
-  MAX_REFRESH_INTERVAL_MINUTES,
-  MIN_REFRESH_INTERVAL_MINUTES,
-} from '@shared/contracts';
+import { DEFAULT_REFRESH_INTERVAL_MINUTES, MAX_REFRESH_INTERVAL_MINUTES } from '@shared/contracts';
 import type { ManifestEntry } from './skills';
 
 export type RemoteSkillStatus =
@@ -42,6 +37,13 @@ export interface CustomAgentRecord {
   createdAt: string;
 }
 
+export interface SourceCatalogRecord {
+  name: string;
+  pathInSource: string;
+  description: string;
+  skillFile: string;
+}
+
 export interface RemoteSourceRecord {
   id: string;
   owner: string;
@@ -58,6 +60,8 @@ export interface RemoteSourceRecord {
   lastStatus: SourceLastStatus;
   lastError?: string;
   uninstalledUpstream: Array<{ name: string; pathInSource: string }>;
+  /** Complete skill inventory of the repository at the last scan. */
+  catalog: SourceCatalogRecord[];
   createdAt: string;
 }
 
@@ -117,6 +121,10 @@ export interface LocalSkillRecord {
     userInvocable: boolean | null;
     note: string;
   };
+  /** Set when a previously workspace-adopted skill is explicitly kept in the global shelf. */
+  keptInGlobal?: boolean;
+  /** Provenance for records created by current adoption paths; legacy records leave it unset. */
+  adoptedOrigin?: 'global';
   createdAt: string;
   updatedAt: string;
 }
@@ -134,14 +142,14 @@ export interface ConfigState {
   remoteSkills: RemoteSkillRecord[];
   localSkills: LocalSkillRecord[];
   activations: ActivationRecord[];
-  issues: InboxIssue[];
-  receipts: RefreshReceipt[];
+  issues: Issue[];
+  /** Local skill homes the user removed from the shelf; kept on disk and skipped by scans. */
+  ignoredLocalSkills: string[];
   lastRefreshAt?: string;
 }
 
 export const ISSUE_RETENTION = 80;
 export const RESOLVED_ISSUE_RETENTION = 30;
-export const RECEIPT_RETENTION = 100;
 
 export function defaultState(): ConfigState {
   return {
@@ -159,7 +167,7 @@ export function defaultState(): ConfigState {
     localSkills: [],
     activations: [],
     issues: [],
-    receipts: [],
+    ignoredLocalSkills: [],
   };
 }
 
@@ -187,6 +195,8 @@ const issueActionSchema = z.object({
     'acknowledge',
     'retry-activation',
     'forget-activation',
+    'restore-to-workspace',
+    'keep-in-global',
   ]),
   label: z.string(),
   tone: z.enum(['primary', 'danger', 'quiet']),
@@ -203,6 +213,7 @@ const issueSchema = z.object({
     'upstream-removed',
     'activation-broken',
     'activation-blocked',
+    'workspace-adoption',
   ]),
   severity: z.enum(['warning', 'error', 'info']),
   status: z.enum(['open', 'resolved']),
@@ -220,37 +231,10 @@ const issueSchema = z.object({
   actions: z.array(issueActionSchema),
 });
 
-const receiptSchema = z.object({
-  id: z.string(),
-  sourceId: z.string(),
-  sourceLabel: z.string(),
-  trigger: z.enum(['startup', 'schedule', 'manual']),
-  outcome: z.enum(['updated', 'up-to-date', 'attention', 'failed']),
-  title: z.string(),
-  summary: z.string(),
-  startedAt: z.string(),
-  finishedAt: z.string(),
-  changes: z.array(
-    z.object({
-      kind: z.enum([
-        'updated',
-        'removed',
-        'kept',
-        'failed',
-        'skipped',
-        'new-upstream',
-        'no-change',
-      ]),
-      skillName: z.string().optional(),
-      detail: z.string(),
-    }),
-  ),
-});
-
 const configStateSchema = z.object({
   schemaVersion: z.literal(1),
   settings: z.object({
-    refreshIntervalMinutes: z.number().int().min(MIN_REFRESH_INTERVAL_MINUTES).max(MAX_REFRESH_INTERVAL_MINUTES),
+    refreshIntervalMinutes: z.number().int().min(0).max(MAX_REFRESH_INTERVAL_MINUTES),
     closeToTray: z.boolean(),
     theme: z.enum(['system', 'light', 'dark']),
     localDiscoveryDirs: z.array(z.string()),
@@ -289,6 +273,16 @@ const configStateSchema = z.object({
       lastStatus: z.enum(['ok', 'attention', 'failed', 'never']),
       lastError: z.string().optional(),
       uninstalledUpstream: z.array(z.object({ name: z.string(), pathInSource: z.string() })),
+      catalog: z
+        .array(
+          z.object({
+            name: z.string(),
+            pathInSource: z.string(),
+            description: z.string(),
+            skillFile: z.string(),
+          }),
+        )
+        .default([]),
       createdAt: z.string(),
     }),
   ),
@@ -338,6 +332,8 @@ const configStateSchema = z.object({
           userInvocable: z.boolean().nullable(),
           note: z.string(),
         }),
+        keptInGlobal: z.boolean().optional(),
+        adoptedOrigin: z.enum(['global']).optional(),
         createdAt: z.string(),
         updatedAt: z.string(),
       }),
@@ -355,7 +351,7 @@ const configStateSchema = z.object({
     }),
   ),
   issues: z.array(issueSchema),
-  receipts: z.array(receiptSchema),
+  ignoredLocalSkills: z.array(z.string()).default([]),
   lastRefreshAt: z.string().optional(),
 });
 
@@ -388,7 +384,6 @@ export async function loadConfig(dataDir: string): Promise<LoadedConfig> {
     }
     const state = result.data as ConfigState;
     if (state.issues.length > ISSUE_RETENTION) state.issues = state.issues.slice(-ISSUE_RETENTION);
-    if (state.receipts.length > RECEIPT_RETENTION) state.receipts = state.receipts.slice(-RECEIPT_RETENTION);
     return { state };
   } catch (error) {
     const backup = path.join(dataDir, `config.corrupt-${Date.now()}.json`);
@@ -414,7 +409,7 @@ export async function saveConfig(dataDir: string, state: ConfigState): Promise<v
   });
 }
 
-export function pruneIssues(issues: InboxIssue[]): InboxIssue[] {
+export function pruneIssues(issues: Issue[]): Issue[] {
   const open = issues.filter((issue) => issue.status === 'open');
   const resolved = issues
     .filter((issue) => issue.status === 'resolved')
@@ -423,18 +418,12 @@ export function pruneIssues(issues: InboxIssue[]): InboxIssue[] {
   return [...open, ...resolved];
 }
 
-export function pruneReceipts(receipts: RefreshReceipt[]): RefreshReceipt[] {
-  return [...receipts]
-    .sort((a, b) => a.finishedAt.localeCompare(b.finishedAt))
-    .slice(-RECEIPT_RETENTION);
-}
-
-export function newIssue(input: Omit<InboxIssue, 'id' | 'createdAt' | 'updatedAt' | 'status'> & {
+export function newIssue(input: Omit<Issue, 'id' | 'createdAt' | 'updatedAt' | 'status'> & {
   id?: string;
   createdAt?: string;
   updatedAt?: string;
   actions: IssueAction[];
-}): InboxIssue {
+}): Issue {
   const now = new Date().toISOString();
   return {
     ...input,
@@ -445,4 +434,4 @@ export function newIssue(input: Omit<InboxIssue, 'id' | 'createdAt' | 'updatedAt
   };
 }
 
-export type { ActivationHealth, IssueAction, RefreshReceipt, ThemeSetting };
+export type { ActivationHealth, Issue, IssueAction, ThemeSetting };

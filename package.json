@@ -1,6 +1,6 @@
 {
   "name": "skillshelf",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "SkillShelf — a calm, local-first control plane for multi-agent skills.",
   "author": "SkillShelf contributors",
@@ -18,7 +18,6 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "npm run build && playwright test",
-    "screenshots": "npm run build && node scripts/capture-screenshots.mjs",
     "test:all": "npm run test && npm run test:e2e",
     "icons": "node scripts/generate-icons.mjs",
     "dist": "npm run build && electron-builder --publish never",

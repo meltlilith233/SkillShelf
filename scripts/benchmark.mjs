@@ -23,7 +23,7 @@ const electronExecutable =
 
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'skillshelf-bench-')));
 const home = path.join(root, 'home');
-const skillsDir = path.join(home, 'Skills');
+const skillsDir = path.join(home, '.agents', 'skills');
 const data = path.join(root, 'data');
 const userData = path.join(root, 'user-data');
 await fs.mkdir(skillsDir, { recursive: true });
@@ -99,7 +99,11 @@ async function launchAndMeasure(label) {
   const started = performance.now();
   const app = await electron.launch({
     executablePath: electronExecutable,
-    args: [projectRoot],
+    args: [
+      projectRoot,
+      ...(process.env.SKILLSHELF_E2E_NO_SANDBOX === '1' ? ['--no-sandbox'] : []),
+      ...(process.env.SKILLSHELF_E2E_DISABLE_GPU === '1' ? ['--disable-gpu'] : []),
+    ],
     cwd: projectRoot,
     env,
     timeout: 60_000,

@@ -55,11 +55,14 @@ test('remote source: preview, install, refresh, conflict resolution, drift prote
   await expect(dialog.locator('.source-review')).toBeVisible({ timeout: 30_000 });
   await expect(dialog.locator('.candidate-head__title')).toHaveText('扫描到 2 个技能');
   await expect(dialog.locator('.candidate')).toHaveCount(2);
+  await expect(dialog).not.toContainText('作用域');
+  await expect(dialog).not.toContainText('仅纳入');
+  await expect(dialog.locator('.candidate button.checkbox[aria-checked="true"]')).toHaveCount(0);
 
-  const releaseCandidate = dialog.locator('.candidate').filter({ hasText: 'release-notes' });
-  await releaseCandidate.locator('label.candidate__name').click();
-  await expect(dialog.getByRole('button', { name: '安装 1 个技能' })).toBeEnabled();
-  await dialog.getByRole('button', { name: '安装 1 个技能' }).click();
+  const dailyCandidate = dialog.locator('.candidate').filter({ hasText: 'daily-brief' });
+  await dailyCandidate.locator('label.candidate__name').click();
+  await expect(dialog.getByRole('button', { name: '收录 1 个技能' })).toBeEnabled();
+  await dialog.getByRole('button', { name: '收录 1 个技能' }).click();
   await expect(dialog).toBeHidden({ timeout: 30_000 });
 
   await expect
@@ -82,7 +85,13 @@ test('remote source: preview, install, refresh, conflict resolution, drift prote
   let sourceCard = page.locator('.source-card').filter({ hasText: 'acme/skillbook' });
   await expect(sourceCard).toBeVisible();
   await expect(sourceCard).toContainText('daily-brief');
-  await expect(sourceCard).toContainText('上游另有 1 个技能未安装');
+  await expect(sourceCard).toContainText('共 2 个技能 · 已在书架 1 · 未收录 1');
+  // Expanding the source directory reveals every skill in the complete repository.
+  await sourceCard.locator('.source-catalog__toggle').click();
+  await expect(sourceCard.locator('.catalog-item')).toHaveCount(2);
+  await expect(sourceCard.locator('.catalog-item .candidate__meta')).toHaveCount(0);
+  await expect(sourceCard.locator('.catalog-item').filter({ hasText: 'daily-brief' })).toContainText('已在书架');
+  await expect(sourceCard.locator('.catalog-item').filter({ hasText: 'release-notes' })).toBeVisible();
 
   await openNav(page, '库存');
   await waitForInventory(page, 2);
@@ -124,17 +133,9 @@ test('remote source: preview, install, refresh, conflict resolution, drift prote
     skillRow(page, 'daily-brief').getByRole('button', { name: /DSH · daily-brief：已启用并验证生效/ }),
   ).toBeVisible();
 
-  // Clean receipts are readable in the inbox without becoming open issues.
-  await openNav(page, '刷新收件箱');
-  await expect(page.locator('.issue-card')).toHaveCount(0);
-  await page.getByRole('tab', { name: /刷新回执/ }).click();
-  await expect(page.locator('.receipt').first()).toBeVisible();
-  await expect(page.locator('.receipt-list')).toContainText('daily-brief');
-  await expect(page.locator('.receipt-list')).toContainText('weekly-digest');
-
   // Re-open the same source to install only the newly added upstream skill.
   await openNav(page, '来源');
-  await expect(page.locator('.source-card')).toContainText('上游另有 2 个技能未安装');
+  await expect(page.locator('.source-card')).toContainText('共 3 个技能 · 已在书架 1 · 未收录 2');
   await page.locator('.page-head .btn--primary').click();
   dialog = page.locator('.dialog-content');
   await dialog.locator('#source-reference').fill('acme/skillbook');
@@ -143,11 +144,13 @@ test('remote source: preview, install, refresh, conflict resolution, drift prote
   await expect(dialog).toContainText('这个仓库已经是一个远端来源');
   await expect(dialog.locator('.candidate')).toHaveCount(3);
   const existingDaily = dialog.locator('.candidate').filter({ hasText: 'daily-brief' });
-  await expect(existingDaily).toContainText('已安装');
+  await expect(existingDaily).toContainText('已在书架');
   await expect(existingDaily.locator('button.checkbox')).toBeDisabled();
-  const releaseAgain = dialog.locator('.candidate').filter({ hasText: 'release-notes' });
-  await releaseAgain.locator('label.candidate__name').click();
-  await dialog.getByRole('button', { name: '安装 1 个技能' }).click();
+  await expect(dialog.locator('.candidate button.checkbox[aria-checked="true"]')).toHaveCount(0);
+  const weeklyCandidate = dialog.locator('.candidate').filter({ hasText: 'weekly-digest' });
+  await weeklyCandidate.locator('label.candidate__name').click();
+  await expect(dialog).not.toContainText('仅纳入');
+  await dialog.getByRole('button', { name: '收录 1 个技能' }).click();
   await expect(dialog).toBeHidden({ timeout: 30_000 });
   await expect
     .poll(async () => {
@@ -174,7 +177,7 @@ test('remote source: preview, install, refresh, conflict resolution, drift prote
   await expect
     .poll(async () => {
       const current = await readSnapshot(page);
-      return current.inbox.issues.some(
+      return current.issues.some(
         (issue) => issue.status === 'open' && issue.kind === 'conflict' && issue.skillName === 'daily-brief',
       );
     })
@@ -182,11 +185,15 @@ test('remote source: preview, install, refresh, conflict resolution, drift prote
   // The local edit was protected rather than silently overwritten.
   await expect(fs.readFile(path.join(dailyBriefHome, 'SKILL.md'), 'utf8')).resolves.toContain(localEdit.trim());
 
-  await openNav(page, '刷新收件箱');
-  await page.getByRole('tab', { name: /需要处理/ }).click();
-  const conflictCard = page.locator('.issue-card').filter({ hasText: 'daily-brief' });
+  // Source issues surface inside the skill inspector, where the skill's own
+  // files live. Adopting upstream still asks for a destructive confirmation.
+  await openNav(page, '库存');
+  await skillRow(page, 'daily-brief').locator('.skill-row__main').click();
+  const dailyInspector = page.locator('.inspector-dock .inspector');
+  await expect(dailyInspector).toBeVisible();
+  const conflictCard = dailyInspector.locator('.source-issue').filter({ hasText: 'daily-brief' });
   await expect(conflictCard).toBeVisible();
-  await expect(conflictCard).toContainText('刷新冲突');
+  await expect(conflictCard).toContainText('本地改动与上游更新冲突');
   await conflictCard.getByRole('button', { name: /采用上游/ }).click();
   const adoptConfirm = page.getByRole('alertdialog');
   await expect(adoptConfirm).toBeVisible();
@@ -206,26 +213,24 @@ test('remote source: preview, install, refresh, conflict resolution, drift prote
   expect(adopted).toContain('Third daily brief from upstream.');
   expect(adopted).not.toContain('Local edit: keep my careful wording.');
   expect(await fs.realpath(dshLink)).toBe(await fs.realpath(dailyBriefHome));
-  await expect
-    .poll(async () =>
-      (await readSnapshot(page)).inbox.receipts.some((receipt) => receipt.title === '已采用上游版本'),
-    )
-    .toBe(true);
 
   // A local-only edit is surfaced as drift; keep-local settles it quietly and
   // preserves the edited Home while pausing automatic updates for that skill.
   const weeklyEdit = '\n\nLocal weekly note: keep this paragraph.\n';
   await fs.appendFile(path.join(weeklyDigest.homePath, 'SKILL.md'), weeklyEdit, 'utf8');
-  await page.locator('.inbox .page-head').getByRole('button', { name: '立即刷新全部' }).click();
+  await page.getByRole('button', { name: '立即刷新全部来源' }).click();
   await expect
     .poll(async () => {
       const current = await readSnapshot(page);
-      return current.inbox.issues.some(
+      return current.issues.some(
         (issue) => issue.status === 'open' && issue.kind === 'drift' && issue.skillName === 'weekly-digest',
       );
     })
     .toBe(true);
-  const driftCard = page.locator('.issue-card').filter({ hasText: 'weekly-digest' });
+  await skillRow(page, 'weekly-digest').locator('.skill-row__main').click();
+  const weeklyInspector = page.locator('.inspector-dock .inspector');
+  await expect(weeklyInspector).toContainText('weekly-digest');
+  const driftCard = weeklyInspector.locator('.source-issue').filter({ hasText: 'weekly-digest' });
   await expect(driftCard).toBeVisible();
   await expect(driftCard).toContainText('本地改动');
   await driftCard.getByRole('button', { name: '保留本地', exact: true }).click();
@@ -240,7 +245,7 @@ test('remote source: preview, install, refresh, conflict resolution, drift prote
     'Local weekly note: keep this paragraph.',
   );
   snapshot = await readSnapshot(page);
-  expect(snapshot.inbox.issues.some((issue) => issue.status === 'open')).toBe(false);
+  expect(snapshot.issues.some((issue) => issue.status === 'open')).toBe(false);
 
   // Removing a source that still contains local changes requires a second,
   // explicit destructive confirmation and lists exactly which skills are at risk.

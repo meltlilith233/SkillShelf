@@ -8,7 +8,6 @@ import {
   FolderGit2,
   FolderPlus,
   Globe,
-  Inbox,
   LibraryBig,
   Monitor,
   Moon,
@@ -20,7 +19,7 @@ import {
 } from 'lucide-react';
 import type { ThemeSetting } from '@shared/contracts';
 import { cn } from '../lib/cn';
-import { compareSkillNames } from '../lib/derive';
+import { borrowedGlobalSkillsForWorkspace, compareSkillNames, ownedSkillsForScope } from '../lib/derive';
 import { THEME_LABELS } from '../lib/labels';
 import { useRuntime } from '../hooks/useRuntime';
 import { Kbd } from './ui';
@@ -45,14 +44,20 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     if (open) setSearch('');
   }, [open]);
 
-  const skills = useMemo(() => [...snapshot.skills].sort(compareSkillNames), [snapshot.skills]);
+  const skills = useMemo(() => {
+    const visible =
+      scopeKey === 'global'
+        ? ownedSkillsForScope(snapshot, 'global')
+        : [...ownedSkillsForScope(snapshot, scopeKey), ...borrowedGlobalSkillsForWorkspace(snapshot, scopeKey)];
+    return [...visible].sort(compareSkillNames);
+  }, [snapshot, scopeKey]);
 
   const closeThen = (action: () => void): void => {
     onOpenChange(false);
     window.setTimeout(action, 0);
   };
 
-  const go = (view: 'inventory' | 'inbox' | 'sources' | 'settings'): void => {
+  const go = (view: 'inventory' | 'sources' | 'settings'): void => {
     closeThen(() => runtime.goToView(view));
   };
 
@@ -96,20 +101,6 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                   </span>
                   <span className="command-item__label">库存</span>
                   <span className="command-item__meta">浏览全部技能</span>
-                </Command.Item>
-                <Command.Item
-                  className="command-item"
-                  value="前往 收件箱 刷新 inbox"
-                  keywords={['收件箱', '需要处理', '刷新', 'inbox']}
-                  onSelect={() => go('inbox')}
-                >
-                  <span className="command-item__icon" aria-hidden="true">
-                    <Inbox size={16} strokeWidth={1.8} />
-                  </span>
-                  <span className="command-item__label">收件箱</span>
-                  <span className="command-item__meta">
-                    {snapshot.inbox.issues.filter((issue) => issue.status === 'open').length} 项需要处理
-                  </span>
                 </Command.Item>
                 <Command.Item
                   className="command-item"
@@ -214,7 +205,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                     <RefreshCw size={16} strokeWidth={1.8} />
                   </span>
                   <span className="command-item__label">立即刷新全部来源</span>
-                  <span className="command-item__meta">只更新本体，结果写进回执</span>
+                  <span className="command-item__meta">只更新本体，不覆盖本地改动</span>
                 </Command.Item>
               </Command.Group>
 
@@ -252,15 +243,27 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                     className="command-item command-item--skill"
                     value={`技能 ${skill.name}`}
                     keywords={['技能', '检查器', '打开', skill.name, skill.description, skill.origin]}
-                    onSelect={() => closeThen(() => runtime.openSkill(skill.id))}
+                    onSelect={() =>
+                      closeThen(() => {
+                        if (skill.ownerScope !== 'global' && skill.ownerScope !== scopeKey) {
+                          runtime.setScope(skill.ownerScope);
+                        }
+                        runtime.openSkill(skill.id);
+                      })
+                    }
                   >
                     <span className="command-item__icon" aria-hidden="true">
                       <BookOpen size={16} strokeWidth={1.8} />
                     </span>
                     <span className="command-item__label">{skill.name}</span>
                     <span className="command-item__meta command-item__meta--desc">{skill.description?.trim() || '未填写描述'}</span>
-                    <span className={cn('origin-tag', `origin-tag--${skill.origin}`)}>
-                      {skill.origin === 'remote' ? '远端' : '本地'}
+                    <span
+                      className={cn(
+                        'origin-tag',
+                        skill.ownerScope !== 'global' ? 'origin-tag--workspace' : `origin-tag--${skill.origin}`,
+                      )}
+                    >
+                      {skill.ownerScope !== 'global' ? '工作区' : skill.origin === 'remote' ? '远端' : '本地'}
                     </span>
                   </Command.Item>
                 ))}

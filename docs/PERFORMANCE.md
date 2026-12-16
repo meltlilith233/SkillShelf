@@ -1,20 +1,19 @@
 # 性能基线
 
-> 对应 REQUIREMENTS §4.3 的体验预算：冷启动 ≤2.5 s、热启动 ≤1.5 s、搜索响应 ≤100 ms（≤500 个技能，参考设备）。本文记录 0.1.0 在参考设备上的实测结果。
+> 对应 REQUIREMENTS §4.3 的体验预算：冷启动 ≤2.5 s、热启动 ≤1.5 s、搜索响应 ≤100 ms（≤500 个技能，参考设备）。本文记录当前构建在参考设备上的实测结果。
 
 ## 测量环境
 
 | 项 | 值 |
 | --- | --- |
-| 日期 | 2026-12-15（Asia/Shanghai） |
 | 机器 | 桌面 x64 参考设备 |
 | 系统 | Windows 10（10.0.19045） |
-| 应用 | SkillShelf 0.1.0；Electron 40.10.6；生产构建（`npm run build`） |
-| 数据 | 500 个本地技能（`~/Skills/bench-skill-001`…`500`，各一个 `SKILL.md`），5 个已探测 Agent（DSH、Claude Code、Codex、WorkBuddy、Cursor） |
+| 应用 | SkillShelf 0.2.0；Electron 40.10.6；生产构建（`npm run build`） |
+| 数据 | 500 个本地技能（`~/.agents/skills/bench-skill-001`…`500`，各一个 `SKILL.md`），5 个已探测 Agent（DSH、Claude Code、Codex、WorkBuddy、Cursor） |
 | 隔离 | 独立临时 home/data/userData；`SKILLSHELF_DISABLE_AUTO=1`（关闭启动后刷新/扫描计时器，只测首屏） |
 | 驱动 | Playwright `_electron`（`scripts/benchmark.mjs`） |
 
-## 结果（2026-12-15 最终一轮）
+## 结果
 
 ### 启动
 
@@ -22,8 +21,8 @@
 
 | 启动 | 定义 | 到 app shell | 库存 DOM 就绪 | 库存完成绘制 | 预算 | 结果 |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| **冷启动** | 全新进程 + 全新数据目录（未清空 OS 文件缓存） | 1057 ms | 1082 ms | **1357 ms** | ≤2500 ms | 通过 |
-| **热启动** | 同环境第二次启动（配置与系统缓存已热） | 1018 ms | 1036 ms | **1047 ms** | ≤1500 ms | 通过 |
+| **冷启动** | 全新进程 + 全新数据目录（未清空 OS 文件缓存） | 1237 ms | 1255 ms | **1266 ms** | ≤2500 ms | 通过 |
+| **热启动** | 同环境第二次启动（配置与系统缓存已热） | 1130 ms | 1150 ms | **1163 ms** | ≤1500 ms | 通过 |
 
 说明：
 
@@ -37,18 +36,18 @@
 
 | 查询 | 匹配结果数 | 结果出现 | 完成绘制（elapsed） | 预算 | 结果 |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `bench-skill-417` | 1 | 3.8 ms | **7.8 ms** | ≤100 ms | 通过 |
-| `bench-skill-41` | 10 | 6.5 ms | **12.3 ms** | ≤100 ms | 通过 |
-| `bench-skill-4` | 100 | 10.5 ms | **17.5 ms** | ≤100 ms | 通过 |
-| `review`（描述命中） | 63 | 33.2 ms | **41.4 ms** | ≤100 ms | 通过 |
-| 清空搜索（回到 500 条） | 500 | 16.0 ms | **24.0 ms** | ≤100 ms | 通过 |
+| `bench-skill-417` | 1 | 3.9 ms | **17.3 ms** | ≤100 ms | 通过 |
+| `bench-skill-41` | 10 | 5.7 ms | **13.8 ms** | ≤100 ms | 通过 |
+| `bench-skill-4` | 100 | 18.1 ms | **22.1 ms** | ≤100 ms | 通过 |
+| `review`（描述命中） | 63 | 36.8 ms | **52.2 ms** | ≤100 ms | 通过 |
+| 清空搜索（回到 500 条） | 500 | 18.2 ms | **22.3 ms** | ≤100 ms | 通过 |
 
-热启动后同样查询：`bench-skill-417` 10.7 ms、`bench-skill-41` 15.1 ms、`bench-skill-4` 20.3 ms、`review` 45.6 ms。数值随机器负载有波动；多次运行的量级与结论一致（最终结果见 `scripts/benchmark.mjs` 输出）。
+热启动后同样查询：`bench-skill-417` 18.4 ms、`bench-skill-41` 13.5 ms、`bench-skill-4` 23.9 ms、`review` 60.1 ms。数值随机器负载有波动；多次运行的量级与结论一致（最终结果见 `scripts/benchmark.mjs` 输出）。
 
 ## 实现要点
 
-1. **中小型书架保持普通语义 DOM**：≤80 行时使用普通列表；行上 `content-visibility: auto` + `contain-intrinsic-size: auto 114px` 让屏外行跳过布局/绘制。
-2. **大型书架窗口化**：>80 行时使用 [`@tanstack/react-virtual`](https://tanstack.com/virtual)（v3.15）只挂载视口附近的行（overscan 6，估算行高 114 px，逐行动态测量），以 `scrollMargin` 对齐 `.app-main` 滚动容器。500 行时首屏同时挂载约 11 行而非 500 行，筛选/清空无需重新挂载 500 个组件及其 2500 个书签控件。
+1. **中小型书架保持普通语义 DOM**：可见技能 ≤80 个时使用普通列表（含来源分组行与技能行）；技能行上 `content-visibility: auto` + `contain-intrinsic-size: auto 112px` 让屏外行跳过布局/绘制。
+2. **大型书架窗口化**：可见技能 >80 个时，先把分组行与技能行扁平化为统一行列表，再用 [`@tanstack/react-virtual`](https://tanstack.com/virtual)（v3.15）只挂载视口附近的行（overscan 6，技能行估算 114 px、分组行估算 46 px，逐行动态测量），以 `scrollMargin` 对齐 `.app-main` 滚动容器。500 行时首屏同时挂载约 11 行而非 500 行，筛选/清空无需重新挂载 500 个组件及其 2500 个书签控件。
 3. **筛选在输入事件内完成**：没有网络/主进程往返；`aria-live` 的精确计数仍然更新为 500 个技能的范围（例如 `显示 100 / 500 个技能`），即使 DOM 只挂载窗口内的 11 行。
 4. **验证覆盖**：`tests/e2e/large-shelf.spec.ts` 真实验证 500+ 技能下的虚拟化、滚到底部、书签写入链接、搜索 1/100 条、清空、Inspector 打开与焦点返回；`scripts/benchmark.mjs` 负责数值。
 

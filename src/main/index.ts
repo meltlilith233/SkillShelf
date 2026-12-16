@@ -13,6 +13,7 @@ import {
 } from 'electron';
 import { APP_DISPLAY_NAME, IPC_CHANNELS, type AppInfo, type Snapshot } from '@shared/contracts';
 import { GitClient } from '../core/git';
+import { defaultDataDir } from '../core/paths';
 import { errorMessage } from '../core/errors';
 import { SkillshelfService } from '../core/service';
 import { registerIpc, unregisterIpc } from './ipc';
@@ -266,9 +267,13 @@ async function runAutoRefresh(trigger: 'startup' | 'schedule'): Promise<void> {
 function startSchedulers(): void {
   if (AUTO_DISABLED || !service) return;
   lastAutoRefreshAt = Date.now();
-  startupRefreshTimer = setTimeout(() => {
-    void runAutoRefresh('startup');
-  }, 900);
+  // Remote refresh starts disabled (0). Only an explicit interval turns on the
+  // startup catch-up and the periodic refresh loop.
+  if ((latestSnapshot?.settings.refreshIntervalMinutes ?? 0) > 0) {
+    startupRefreshTimer = setTimeout(() => {
+      void runAutoRefresh('startup');
+    }, 900);
+  }
   // Periodic discovery: the filesystem is the source of truth, so rescan even
   // when no watcher event is available (network drives, WSL paths, etc.).
   intervals.push(
@@ -278,10 +283,9 @@ function startSchedulers(): void {
   );
   intervals.push(
     setInterval(() => {
-      if (autoRefreshRunning || !service) return;
-      const intervalMinutes =
-        latestSnapshot?.settings.refreshIntervalMinutes ?? 30;
-      if (!latestSnapshot || latestSnapshot.sources.length === 0) return;
+      if (autoRefreshRunning || !service || !latestSnapshot) return;
+      const intervalMinutes = latestSnapshot.settings.refreshIntervalMinutes;
+      if (intervalMinutes <= 0 || latestSnapshot.sources.length === 0) return;
       if (Date.now() - lastAutoRefreshAt >= intervalMinutes * 60_000) {
         void runAutoRefresh('schedule');
       }
@@ -302,7 +306,7 @@ async function bootstrap(): Promise<void> {
     : app.getPath('home');
   const dataDir = process.env.SKILLSHELF_DATA_DIR
     ? path.resolve(process.env.SKILLSHELF_DATA_DIR)
-    : path.join(app.getPath('userData'), 'data');
+    : defaultDataDir(homeDir);
 
   service = new SkillshelfService({
     homeDir,

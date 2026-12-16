@@ -11,9 +11,8 @@ import type {
   ThemeSetting,
 } from '@shared/contracts';
 
-export type View = 'inventory' | 'inbox' | 'sources' | 'settings';
+export type View = 'inventory' | 'sources' | 'settings';
 export type InventoryFilter = 'all' | 'enabled' | 'attention';
-export type InboxTab = 'issues' | 'receipts';
 
 export type IssueResolution = { ok: true; message: string } | { ok: false; error: string };
 
@@ -28,8 +27,6 @@ export interface Runtime {
   scopeKey: ScopeKey;
   isWide: boolean;
   selectedSkillId: string | null;
-  inboxTab: InboxTab;
-  focusIssueId: string | null;
   refreshingAll: boolean;
   pendingActivations: ReadonlySet<string>;
   pendingIssueActions: ReadonlySet<string>;
@@ -41,10 +38,8 @@ export interface Runtime {
   setTheme(theme: ThemeSetting): Promise<void>;
   goToView(view: View): void;
   setScope(scopeKey: ScopeKey): void;
-  setInboxTab(tab: InboxTab): void;
   openSkill(skillId: string): void;
   closeInspector(): void;
-  openIssue(issueId?: string): void;
   openAddSource(): void;
   openAddWorkspace(): void;
 
@@ -52,6 +47,8 @@ export interface Runtime {
   setActivation(input: ActivationRequest): Promise<ActivationResult | null>;
   undoActivation(undoToken: string): Promise<ActivationResult | null>;
   resolveIssue(issueId: string, action: IssueActionId): Promise<IssueResolution>;
+  /** Re-scan real directories; with a skillId, report whether its blockers cleared. */
+  recheck(skillId?: string, options?: { silent?: boolean }): Promise<Snapshot | null>;
   openPath(input: OpenPathRequest): Promise<void>;
 }
 

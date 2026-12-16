@@ -60,14 +60,32 @@ export function AgentBookmark({ agent, skillName, scopeName, state, pending, onA
         state.relation?.message ? ` — ${state.relation.message}` : ''
       }。点击打开检查器，查看处理方式。`;
       break;
-    case 'native':
-      actionLabel = '原生可见，尚无激活记录。打开检查器查看';
-      tooltip = `${short}：在 Agent 目录中原已可见，尚无 SkillShelf 激活记录。点击打开检查器查看。`;
+    case 'native': {
+      const path = state.effective?.winner?.displayPath ?? state.effective?.shadowedBy?.displayPath;
+      if (state.effective?.via === 'agent-copy') {
+        actionLabel = `${short} 自带同名技能，可直接使用。打开检查器查看`;
+        tooltip = `${short}：项目里已有同名技能，${short} 会直接读取它${path ? `（${path}）` : ''}，无需启用。点击打开检查器查看说明。`;
+      } else {
+        actionLabel = '原生可见，尚无激活记录。打开检查器查看';
+        tooltip = `${short}：在 Agent 目录中原已可见，尚无 SkillShelf 激活记录。点击打开检查器查看。`;
+      }
       break;
-    case 'blocked':
-      actionLabel = '目标位置被占用。打开检查器查看';
-      tooltip = `${short}：目标位置被占用，投影无法就位。点击打开检查器查看说明。`;
+    }
+    case 'blocked': {
+      const status = state.effective?.status;
+      const path = state.effective?.winner?.displayPath ?? state.effective?.shadowedBy?.displayPath;
+      if (status === 'shadowed') {
+        actionLabel = '同名技能优先，书库副本未生效。打开检查器查看';
+        tooltip = `${short}：${short} 会先读取自己的同名技能${path ? `（${path}）` : ''}，SkillShelf 里的 ${skillName} 在 ${short} 不生效。点击打开检查器查看说明。`;
+      } else if (status === 'inconsistent') {
+        actionLabel = '启用链接失效。打开检查器查看';
+        tooltip = `${short}：已记录的启用链接缺失或被替换。点击打开检查器查看说明。`;
+      } else {
+        actionLabel = '目标位置被占用。打开检查器查看';
+        tooltip = `${short}：目标位置被占用，投影无法就位。点击打开检查器查看说明。`;
+      }
       break;
+    }
     default:
       actionLabel = `未启用。点击在「${scopeName}」启用`;
       tooltip = `${short}：未在「${scopeName}」启用。点击直接启用，操作可撤销。`;
@@ -83,7 +101,9 @@ export function AgentBookmark({ agent, skillName, scopeName, state, pending, onA
       content={
         <span>
           {tooltip}
-          {state.kind === 'native' && state.effective?.winner?.displayPath ? (
+          {state.kind === 'native' &&
+          state.effective?.via !== 'agent-copy' &&
+          state.effective?.winner?.displayPath ? (
             <>
               <br />
               <span className="tip__muted">{state.effective.winner.displayPath}</span>
@@ -114,7 +134,11 @@ export function AgentBookmark({ agent, skillName, scopeName, state, pending, onA
         )}
         <span className="bookmark__label">{short}</span>
         {showGlobalTag ? <span className="bookmark__scope">全局</span> : null}
-        {showNativeTag ? <span className="bookmark__scope bookmark__scope--native">原生</span> : null}
+        {showNativeTag ? (
+          <span className="bookmark__scope bookmark__scope--native">
+            {state.effective?.via === 'agent-copy' ? '自带' : '原生'}
+          </span>
+        ) : null}
         {warning ? <TriangleAlert size={11} strokeWidth={2} aria-hidden="true" className="bookmark__warn" /> : null}
       </button>
     </Tip>

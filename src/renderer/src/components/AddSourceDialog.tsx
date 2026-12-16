@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
-  Folder,
   GitBranch,
   GitCommitHorizontal,
   Info,
@@ -58,7 +57,7 @@ function scanErrorHint(code?: ApiErrorCode): string | undefined {
 
 function candidateReason(candidate: SourceCandidate): string | null {
   if (candidate.alreadyInstalled) return null;
-  if (!candidate.installable) return candidate.reason?.trim() || '这个技能暂时不能安装。';
+  if (!candidate.installable) return candidate.reason?.trim() || '这个技能暂时不能收录。';
   return null;
 }
 
@@ -67,7 +66,6 @@ export function AddSourceDialog({ open, onOpenChange }: AddSourceDialogProps) {
 
   const [reference, setReference] = useState('');
   const [refValue, setRefValue] = useState('');
-  const [subPath, setSubPath] = useState('');
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<ScanErrorState | null>(null);
@@ -83,7 +81,6 @@ export function AddSourceDialog({ open, onOpenChange }: AddSourceDialogProps) {
     if (!open) return;
     setReference('');
     setRefValue('');
-    setSubPath('');
     setAdvancedOpen(false);
     setScanning(false);
     setScanError(null);
@@ -109,8 +106,17 @@ export function AddSourceDialog({ open, onOpenChange }: AddSourceDialogProps) {
   );
   const allSelected = selectable.length > 0 && selectedCount === selectable.length;
   const someSelected = selectedCount > 0 && selectedCount < selectable.length;
-
   const busy = scanning || installing;
+
+  const orderedCandidates = useMemo(
+    () =>
+      preview
+        ? [...preview.candidates].sort((a, b) =>
+            a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true, sensitivity: 'base' }),
+          )
+        : [],
+    [preview],
+  );
 
   const resetToInput = (): void => {
     setPreview(null);
@@ -137,16 +143,9 @@ export function AddSourceDialog({ open, onOpenChange }: AddSourceDialogProps) {
       const result = await api.previewSource({
         reference: trimmed,
         ...(refValue.trim() ? { ref: refValue.trim() } : {}),
-        ...(subPath.trim() ? { subPath: subPath.trim() } : {}),
       });
       setPreview(result);
-      setSelected(
-        new Set(
-          result.candidates
-            .filter((candidate) => candidate.installable && !candidate.alreadyInstalled)
-            .map((candidate) => candidate.name),
-        ),
-      );
+      setSelected(new Set());
       setInstallError(null);
     } catch (error) {
       const message = describeSourceError(error);
@@ -174,27 +173,21 @@ export function AddSourceDialog({ open, onOpenChange }: AddSourceDialogProps) {
 
   const handleInstall = async (): Promise<void> => {
     if (!preview || installing) return;
-    const names = preview.candidates
-      .filter((candidate) => selected.has(candidate.name) && candidate.installable && !candidate.alreadyInstalled)
+    const names = selectable
+      .filter((candidate) => selected.has(candidate.name))
       .map((candidate) => candidate.name);
-    if (names.length === 0) {
-      setInstallError('请至少选择一个要安装的技能。');
-      return;
-    }
     setInstalling(true);
     setInstallError(null);
     try {
       const result = await api.installSource({
         reference: reference.trim(),
         ...(refValue.trim() ? { ref: refValue.trim() } : {}),
-        ...(preview.subPath ? { subPath: preview.subPath } : {}),
         commit: preview.commit,
         selectedNames: names,
       });
       runtime.adopt(result.snapshot);
-      const count = result.installedNames.length || names.length;
-      toast.success(result.message || `已安装 ${count} 个技能`, {
-        description: `来自 ${preview.repositoryLabel} · ${preview.refLabel}`,
+      toast.success(result.message || '来源已更新', {
+        description: `${preview.repositoryLabel} · ${preview.refLabel}`,
         action: {
           label: '查看来源',
           onClick: () => {
@@ -216,10 +209,10 @@ export function AddSourceDialog({ open, onOpenChange }: AddSourceDialogProps) {
     runtime.goToView('sources');
   };
 
-  const title = preview ? '选择要安装的技能' : '添加远端来源';
+  const title = preview ? '选择要收录的技能' : '添加远端来源';
   const description = preview
-    ? '确认扫描结果，选择要安装到书架的技能。安装只写入唯一本体，激活会自动生效。'
-    : '粘贴 GitHub 仓库地址或 owner/repo，扫描其中合法的技能。安装一次，之后由后台安静保持最新。';
+    ? '来源保管完整仓库；只把勾选的技能复制到书架，收录后可在库存中为 Agent 启用。'
+    : '粘贴 GitHub 仓库地址或 owner/repo，扫描整个仓库中的合法技能。之后可在来源页随时补装。';
 
   return (
     <Modal
@@ -260,25 +253,13 @@ export function AddSourceDialog({ open, onOpenChange }: AddSourceDialogProps) {
                   <code title={preview.commit}>{preview.commitShort}</code>
                 </dd>
               </div>
-              <div>
-                <dt>子目录</dt>
-                <dd>
-                  {preview.subPath ? (
-                    <code>
-                      <Folder size={11} strokeWidth={1.8} aria-hidden="true" /> {preview.subPath}
-                    </code>
-                  ) : (
-                    '仓库根目录'
-                  )}
-                </dd>
-              </div>
             </dl>
 
             {preview.existingSourceId ? (
               <div className="notice notice--info">
                 <Info size={15} strokeWidth={1.8} aria-hidden="true" />
                 <span className="notice__text">
-                  这个仓库已经是一个远端来源。可以继续安装尚未安装的技能，已有技能不会重复安装。
+                  这个仓库已经是一个远端来源。可以在这里补装其余技能，已有技能不会重复收录。
                 </span>
                 <button type="button" className="link-btn link-btn--small" onClick={showExistingSource}>
                   查看来源
@@ -301,10 +282,10 @@ export function AddSourceDialog({ open, onOpenChange }: AddSourceDialogProps) {
               <span className="candidate-empty__icon" aria-hidden="true">
                 <ScanSearch size={22} strokeWidth={1.6} />
               </span>
-              <h3 className="candidate-empty__title">没有找到可安装的技能</h3>
+              <h3 className="candidate-empty__title">没有找到可收录的技能</h3>
               <p className="candidate-empty__text">
                 SkillShelf 只识别包含 <code>SKILL.md</code> 的目录；文件 frontmatter 中需要有{' '}
-                <code>name</code> 与 <code>description</code>。请检查仓库地址、分支或子目录后返回修改。
+                <code>name</code> 与 <code>description</code>。请检查仓库地址或分支后返回修改。
               </p>
               <p className="candidate-empty__hint">不会在这里创建或编辑技能；技能内容始终来自仓库本身。</p>
             </div>
@@ -313,7 +294,9 @@ export function AddSourceDialog({ open, onOpenChange }: AddSourceDialogProps) {
               <div className="candidate-head">
                 <div>
                   <h3 className="candidate-head__title">扫描到 {preview.candidates.length} 个技能</h3>
-                  <p className="candidate-head__hint">只安装勾选的技能；上游之后新增的技能不会自动安装。</p>
+                  <p className="candidate-head__hint">
+                    仓库完整保留；勾选要收录的技能，其余保持未收录，之后可在来源页补装。
+                  </p>
                 </div>
                 {selectable.length > 0 ? (
                   <div className="candidate-all">
@@ -332,22 +315,19 @@ export function AddSourceDialog({ open, onOpenChange }: AddSourceDialogProps) {
                       </Checkbox.Indicator>
                     </Checkbox.Root>
                     <label htmlFor="select-all-candidates" className="candidate-all__label">
-                      {allSelected ? '取消全选' : '全选可安装项'}
+                      {allSelected ? '取消全选' : '全选可收录项'}
                     </label>
                   </div>
                 ) : null}
               </div>
 
               <ul className="candidate-list">
-                {preview.candidates.map((candidate, index) => {
+                {orderedCandidates.map((candidate) => {
                   const disabled = candidate.alreadyInstalled || !candidate.installable;
                   const reason = candidateReason(candidate);
-                  const checkboxId = `source-candidate-${index}`;
+                  const checkboxId = `source-candidate-${candidate.pathInSource.replace(/[^a-zA-Z0-9]+/g, '-')}`;
                   return (
-                    <li
-                      key={`${candidate.name}-${candidate.pathInSource}`}
-                      className={cn('candidate', disabled && 'is-disabled')}
-                    >
+                    <li key={`${candidate.name}-${candidate.pathInSource}`} className={cn('candidate', disabled && 'is-disabled')}>
                       <Checkbox.Root
                         id={checkboxId}
                         className="checkbox candidate__checkbox"
@@ -364,15 +344,12 @@ export function AddSourceDialog({ open, onOpenChange }: AddSourceDialogProps) {
                           <label htmlFor={checkboxId} className="candidate__name">
                             {candidate.name}
                           </label>
-                          {candidate.alreadyInstalled ? <span className="stamp stamp--quiet">已安装</span> : null}
+                          {candidate.alreadyInstalled ? <span className="stamp stamp--quiet">已在书架</span> : null}
                           {!candidate.installable && !candidate.alreadyInstalled ? (
-                            <span className="stamp stamp--warn">不可安装</span>
+                            <span className="stamp stamp--warn">不可收录</span>
                           ) : null}
                         </div>
                         <p className="candidate__desc">{candidate.description?.trim() || '未填写描述。'}</p>
-                        <p className="candidate__meta">
-                          <code>{candidate.pathInSource || candidate.skillFile}</code>
-                        </p>
                         {reason ? (
                           <p className="candidate__reason">
                             <TriangleAlert size={12} strokeWidth={2} aria-hidden="true" />
@@ -399,22 +376,26 @@ export function AddSourceDialog({ open, onOpenChange }: AddSourceDialogProps) {
               <ArrowLeft size={14} strokeWidth={1.9} aria-hidden="true" />
               返回修改
             </button>
-            {preview.candidates.length > 0 ? (
-              <button
-                type="button"
-                className="btn btn--primary"
-                disabled={busy || selectedCount === 0}
-                aria-busy={installing || undefined}
-                onClick={() => void handleInstall()}
-              >
-                {installing ? (
-                  <Spinner size={14} />
-                ) : (
-                  <GitCommitHorizontal size={15} strokeWidth={1.9} aria-hidden="true" />
-                )}
-                {installing ? '正在安装…' : selectedCount > 0 ? `安装 ${selectedCount} 个技能` : '请选择要安装的技能'}
-              </button>
-            ) : null}
+            <button
+              type="button"
+              className="btn btn--primary"
+              disabled={busy}
+              aria-busy={installing || undefined}
+              onClick={() => void handleInstall()}
+            >
+              {installing ? (
+                <Spinner size={14} />
+              ) : (
+                <GitCommitHorizontal size={15} strokeWidth={1.9} aria-hidden="true" />
+              )}
+              {installing
+                ? selectedCount > 0
+                  ? '正在收录…'
+                  : '正在添加…'
+                : selectedCount > 0
+                  ? `收录 ${selectedCount} 个技能`
+                  : '仅添加来源'}
+            </button>
           </div>
         </div>
       ) : (
@@ -481,49 +462,28 @@ export function AddSourceDialog({ open, onOpenChange }: AddSourceDialogProps) {
                 className={cn('disclosure__chevron', advancedOpen && 'is-open')}
               />
               <span>高级选项</span>
-              <span className="disclosure__hint">分支 / 标签 / commit、子目录</span>
+              <span className="disclosure__hint">分支 / 标签 / commit</span>
             </button>
             {advancedOpen ? (
               <div id="source-advanced" className="advanced-block__body">
-                <div className="field-grid">
-                  <div className="field">
-                    <label htmlFor="source-ref" className="field__label">
-                      分支 / 标签 / commit
-                    </label>
-                    <input
-                      id="source-ref"
-                      type="text"
-                      className="input"
-                      placeholder="留空跟随默认分支"
-                      value={refValue}
-                      onChange={(event) => setRefValue(event.target.value)}
-                      autoComplete="off"
-                      spellCheck={false}
-                      aria-describedby="source-ref-hint"
-                    />
-                    <p id="source-ref-hint" className="field__hint">
-                      会覆盖链接里推断的引用；留空则使用仓库默认分支。
-                    </p>
-                  </div>
-                  <div className="field">
-                    <label htmlFor="source-subpath" className="field__label">
-                      子目录
-                    </label>
-                    <input
-                      id="source-subpath"
-                      type="text"
-                      className="input"
-                      placeholder="例如 skills 或 packs/design"
-                      value={subPath}
-                      onChange={(event) => setSubPath(event.target.value)}
-                      autoComplete="off"
-                      spellCheck={false}
-                      aria-describedby="source-subpath-hint"
-                    />
-                    <p id="source-subpath-hint" className="field__hint">
-                      只扫描仓库中的这一段路径；会覆盖树链接里推断的子目录。
-                    </p>
-                  </div>
+                <div className="field">
+                  <label htmlFor="source-ref" className="field__label">
+                    分支 / 标签 / commit
+                  </label>
+                  <input
+                    id="source-ref"
+                    type="text"
+                    className="input"
+                    placeholder="留空跟随默认分支"
+                    value={refValue}
+                    onChange={(event) => setRefValue(event.target.value)}
+                    autoComplete="off"
+                    spellCheck={false}
+                    aria-describedby="source-ref-hint"
+                  />
+                  <p id="source-ref-hint" className="field__hint">
+                    会覆盖链接里推断的引用；留空则使用仓库默认分支。
+                  </p>
                 </div>
               </div>
             ) : null}

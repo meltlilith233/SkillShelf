@@ -1,11 +1,32 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { ChevronDown, FolderOpen, Info, Plus, Search, TriangleAlert, X } from 'lucide-react';
+import * as Checkbox from '@radix-ui/react-checkbox';
 import { useVirtualizer } from '@tanstack/react-virtual';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Info,
+  LibraryBig,
+  Minus,
+  Plus,
+  Search,
+  Square,
+  Trash2,
+  TriangleAlert,
+  X,
+} from 'lucide-react';
 import { toast } from 'sonner';
-import type { AgentView, SkillView } from '@shared/contracts';
+import type { AgentView, BatchSummary, SkillView, Snapshot } from '@shared/contracts';
+import { api, errorMessage } from '../lib/api';
 import { cn } from '../lib/cn';
 import {
   activationKey,
+  borrowedGlobalSkillsForWorkspace,
+  globallyEnabledSkills,
+  ownedSkillsForScope,
   scopeLabel,
   sortSkills,
   summarizeSkillScope,
@@ -16,8 +37,10 @@ import {
 import { formatRelative } from '../lib/format';
 import { useRuntime, type InventoryFilter } from '../hooks/useRuntime';
 import { Kbd } from './ui';
+import { ConfirmDialog } from './ConfirmDialog';
 import { SkillRow } from './SkillRow';
 import { ShelfEmptyArt } from './EmptyArt';
+import { GlobalShelfPicker } from './GlobalShelfPicker';
 
 interface InventoryProps {
   searchRef: RefObject<HTMLInputElement | null>;
@@ -32,6 +55,137 @@ const FILTERS: { key: InventoryFilter; label: string }[] = [
 /** Small shelves use the plain list; large shelves only mount rows near the viewport. */
 const VIRTUALIZE_AFTER = 80;
 const ROW_ESTIMATE = 114;
+const COLLAPSE_STORAGE_KEY = 'skillshelf.inventory.collapsed.v1';
+
+interface GroupNode {
+  key: string;
+  label: string;
+  kind: 'local' | 'source' | 'project' | 'borrowed';
+  skills: SkillView[];
+}
+
+interface GroupTreeRow {
+  kind: 'group';
+  key: string;
+  label: string;
+  scopeLabel: string;
+  skillIds: string[];
+  collapsed: boolean;
+  selectable: boolean;
+}
+
+interface SkillTreeRow {
+  kind: 'skill';
+  key: string;
+  skill: SkillView;
+}
+
+type TreeRow = GroupTreeRow | SkillTreeRow;
+
+function readCollapsed(): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(COLLAPSE_STORAGE_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? new Set(parsed.filter((item): item is string => typeof item === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function writeCollapsed(next: Set<string>): void {
+  try {
+    window.localStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify([...next]));
+  } catch {
+    // storage is a convenience; the tree still works without it
+  }
+}
+
+function buildGroups(skills: SkillView[], snapshot: Snapshot, isGlobal: boolean): GroupNode[] {
+  if (!isGlobal) {
+    const projectSkills = skills.filter((skill) => skill.ownerScope !== 'global');
+    const borrowed = skills.filter((skill) => skill.ownerScope === 'global');
+    const groups: GroupNode[] = [];
+    if (projectSkills.length > 0) {
+      groups.push({ key: 'project', label: '项目技能', kind: 'project', skills: projectSkills });
+    }
+    if (borrowed.length > 0) {
+      groups.push({ key: 'borrowed-global', label: '来自全局书库', kind: 'borrowed', skills: borrowed });
+    }
+    return groups;
+  }
+  const groups = new Map<string, GroupNode>();
+  const orderedKeys: string[] = [];
+  const ensureGroup = (key: string, label: string, kind: GroupNode['kind']): GroupNode => {
+    const existing = groups.get(key);
+    if (existing) return existing;
+    const node: GroupNode = { key, label, kind, skills: [] };
+    groups.set(key, node);
+    orderedKeys.push(key);
+    return node;
+  };
+  for (const source of snapshot.sources) {
+    ensureGroup(`source:${source.id}`, source.label, 'source');
+  }
+  const hasLocal = skills.some((skill) => skill.origin === 'local');
+  if (hasLocal) ensureGroup('local', '本地', 'local');
+
+  for (const skill of skills) {
+    const groupKey = skill.origin === 'local' ? 'local' : `source:${skill.remote?.sourceId ?? 'unknown'}`;
+    const group =
+      groups.get(groupKey) ??
+      ensureGroup(groupKey, skill.remote?.label ?? '未知来源', skill.origin === 'local' ? 'local' : 'source');
+    group.skills.push(skill);
+  }
+
+  const sourceOrder = new Map(snapshot.sources.map((source, index) => [`source:${source.id}`, index]));
+  const ordered = orderedKeys
+    .map((key) => groups.get(key)!)
+    .filter(Boolean);
+  // Keep groups with visible skills only; source order first, local last.
+  return ordered
+    .filter((group) => group.skills.length > 0)
+    .sort((a, b) => {
+      const aOrder = a.kind === 'local' ? Number.MAX_SAFE_INTEGER : (sourceOrder.get(a.key) ?? Number.MAX_SAFE_INTEGER);
+      const bOrder = b.kind === 'local' ? Number.MAX_SAFE_INTEGER : (sourceOrder.get(b.key) ?? Number.MAX_SAFE_INTEGER);
+      return aOrder - bOrder;
+    });
+}
+
+function flattenTree(groups: GroupNode[], collapsed: Set<string>, forceExpand: boolean): TreeRow[] {
+  const rows: TreeRow[] = [];
+  const isCollapsed = (key: string): boolean => !forceExpand && collapsed.has(key);
+  for (const group of groups) {
+    const groupCollapsed = isCollapsed(group.key);
+    rows.push({
+      kind: 'group',
+      key: `row:${group.key}`,
+      label: group.label,
+      scopeLabel:
+        group.kind === 'local'
+          ? '本地托管'
+          : group.kind === 'source'
+            ? '远端来源'
+            : group.kind === 'project'
+              ? '项目目录'
+              : '全局书库',
+      skillIds: group.skills.map((skill) => skill.id),
+      collapsed: groupCollapsed,
+      selectable: group.kind !== 'borrowed',
+    });
+    if (groupCollapsed) continue;
+    for (const skill of group.skills) {
+      rows.push({ kind: 'skill', key: `skill:${skill.id}`, skill });
+    }
+  }
+  return rows;
+}
+
+interface BatchResultView {
+  title: string;
+  summary: BatchSummary;
+  items: Array<{ key: string; label: string; tone: 'ok' | 'skipped' | 'failed'; message: string }>;
+}
 
 export function Inventory({ searchRef }: InventoryProps) {
   const runtime = useRuntime();
@@ -41,38 +195,86 @@ export function Inventory({ searchRef }: InventoryProps) {
     scopeKey,
     setScope,
     openAddSource,
-    openAddWorkspace,
     openPath,
     setActivation,
     pendingActivations,
     openSkill,
     goToView,
+    adopt,
   } = runtime;
 
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<InventoryFilter>('all');
-  const [sourceFilter, setSourceFilter] = useState<string>('all');
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => readCollapsed());
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [batchScope, setBatchScope] = useState<string>(scopeKey);
+  const [batchAgents, setBatchAgents] = useState<Set<string>>(new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchResult, setBatchResult] = useState<BatchResultView | null>(null);
+  const [removeOpen, setRemoveOpen] = useState(false);
+  const [removeLocalChanges, setRemoveLocalChanges] = useState(false);
+  const [removeError, setRemoveError] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
 
   // A new scope is a fresh reading of the shelf: start from a clean view.
   useEffect(() => {
     setQuery('');
     setFilter('all');
-    setSourceFilter('all');
+    setSelectedIds(new Set());
+    setBatchScope(scopeKey);
+    setBatchResult(null);
+    setPickerOpen(false);
   }, [scopeKey]);
+
+  useEffect(() => {
+    writeCollapsed(collapsed);
+  }, [collapsed]);
+
+  // Drop selections for skills that left the shelf after a background snapshot.
+  useEffect(() => {
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      const known = new Set(snapshot.skills.map((skill) => skill.id));
+      const next = new Set([...prev].filter((id) => known.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [snapshot.skills]);
 
   const agents = useMemo(() => targetableAgents(snapshot), [snapshot]);
   const workspace = snapshot.workspaces.find((item) => item.id === scopeKey);
   const isGlobal = scopeKey === 'global';
   const scopeName = isGlobal ? '全局' : (workspace?.name ?? '未知工作区');
-  const total = snapshot.skills.length;
+  const globalSkills = useMemo(() => ownedSkillsForScope(snapshot, 'global'), [snapshot]);
+  const ownedSkills = useMemo(() => ownedSkillsForScope(snapshot, scopeKey), [snapshot, scopeKey]);
+  const borrowedSkills = useMemo(
+    () => (isGlobal ? [] : borrowedGlobalSkillsForWorkspace(snapshot, scopeKey)),
+    [snapshot, scopeKey, isGlobal],
+  );
+  const shelfSkills = useMemo(
+    () => (isGlobal ? globalSkills : [...ownedSkills, ...borrowedSkills]),
+    [isGlobal, globalSkills, ownedSkills, borrowedSkills],
+  );
+  const inheritedGlobal = useMemo(() => (isGlobal ? [] : globallyEnabledSkills(snapshot)), [snapshot, isGlobal]);
+  const total = shelfSkills.length;
+
+  // Batch Agent choice starts empty; prune ids that are no longer targetable.
+  useEffect(() => {
+    setBatchAgents((prev) => {
+      if (prev.size === 0) return prev;
+      const known = new Set(agents.map((agent) => agent.id));
+      const kept = [...prev].filter((id) => known.has(id));
+      return kept.length === prev.size ? prev : new Set(kept);
+    });
+  }, [agents]);
 
   const summaries = useMemo(() => {
     const map = new Map<string, SkillScopeSummary>();
-    for (const skill of snapshot.skills) {
+    for (const skill of shelfSkills) {
       map.set(skill.id, summarizeSkillScope(snapshot, skill, scopeKey, agents));
     }
     return map;
-  }, [snapshot, scopeKey, agents]);
+  }, [snapshot, shelfSkills, scopeKey, agents]);
 
   const attentionIds = useMemo(() => {
     const ids = new Set<string>();
@@ -83,8 +285,8 @@ export function Inventory({ searchRef }: InventoryProps) {
   }, [summaries]);
 
   const enabledCount = useMemo(
-    () => snapshot.skills.filter((skill) => summaries.get(skill.id)?.enabled).length,
-    [snapshot.skills, summaries],
+    () => shelfSkills.filter((skill) => summaries.get(skill.id)?.enabled).length,
+    [shelfSkills, summaries],
   );
   const attentionCount = attentionIds.size;
 
@@ -94,45 +296,91 @@ export function Inventory({ searchRef }: InventoryProps) {
     attention: attentionCount,
   };
 
-  const sourceOptions = useMemo(() => {
-    const options: { value: string; label: string }[] = [{ value: 'all', label: '全部来源' }];
-    if (snapshot.skills.some((skill) => skill.origin === 'local')) {
-      options.push({ value: 'local', label: '本地技能' });
-    }
-    for (const source of snapshot.sources) {
-      options.push({ value: `source:${source.id}`, label: source.label });
-    }
-    return options;
-  }, [snapshot.skills, snapshot.sources]);
-
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
-    const list = snapshot.skills.filter((skill) => {
+    const list = shelfSkills.filter((skill) => {
       const summary = summaries.get(skill.id);
       if (filter === 'enabled' && !summary?.enabled) return false;
       if (filter === 'attention' && !summary?.attention) return false;
-      if (sourceFilter === 'local' && skill.origin !== 'local') return false;
-      if (sourceFilter.startsWith('source:') && skill.remote?.sourceId !== sourceFilter.slice('source:'.length)) {
-        return false;
-      }
       if (needle && !`${skill.name}\n${skill.description}`.toLowerCase().includes(needle)) return false;
       return true;
     });
     return sortSkills(list, attentionIds);
-  }, [snapshot.skills, summaries, filter, sourceFilter, query, attentionIds]);
+  }, [shelfSkills, summaries, filter, query, attentionIds]);
 
-  const hasActiveFilters = query.trim() !== '' || filter !== 'all' || sourceFilter !== 'all';
+  const forceExpand = query.trim() !== '' || filter !== 'all';
+
+  const groups = useMemo(() => buildGroups(filtered, snapshot, isGlobal), [filtered, snapshot, isGlobal]);
+  const rows = useMemo(() => flattenTree(groups, collapsed, forceExpand), [groups, collapsed, forceExpand]);
+  const visibleSkillCount = rows.filter((row) => row.kind === 'skill').length;
+
+  const hasActiveFilters = query.trim() !== '' || filter !== 'all';
 
   const clearFilters = (): void => {
     setQuery('');
     setFilter('all');
-    setSourceFilter('all');
     searchRef.current?.focus();
   };
 
+  const toggleCollapsed = (key: string): void => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const setAllExpanded = (expand: boolean): void => {
+    if (expand) {
+      setCollapsed(new Set());
+      return;
+    }
+    const next = new Set<string>();
+    for (const row of rows) {
+      if (row.kind === 'group') next.add(row.key.replace(/^row:/, ''));
+    }
+    setCollapsed(next);
+  };
+
+  const toggleSelectSkill = (skillId: string): void => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(skillId)) next.delete(skillId);
+      else next.add(skillId);
+      return next;
+    });
+  };
+
+  const toggleSelectMany = (ids: string[], checked: boolean): void => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of ids) {
+        if (checked) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  };
+
+  const selectedSkills = useMemo(
+    () => shelfSkills.filter((skill) => selectedIds.has(skill.id)),
+    [shelfSkills, selectedIds],
+  );
+
+  const dirtySelected = useMemo(
+    () =>
+      selectedSkills.filter(
+        (skill) =>
+          skill.origin === 'remote' &&
+          (skill.status === 'drifted' || skill.status === 'conflict' || skill.status === 'local-retained'),
+      ),
+    [selectedSkills],
+  );
+
   const listRef = useRef<HTMLUListElement | null>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
-  const virtualize = filtered.length > VIRTUALIZE_AFTER;
+  const virtualize = visibleSkillCount > VIRTUALIZE_AFTER;
 
   // `.app-main` scrolls the whole page, while the virtualizer measures its
   // viewport from the top of that scroll container. Track the list's offset
@@ -147,15 +395,15 @@ export function Inventory({ searchRef }: InventoryProps) {
       Math.round(list.getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop),
     );
     setScrollMargin((previous) => (previous === next ? previous : next));
-  }, [virtualize, filtered.length, scopeKey, snapshot.revision, runtime.isWide, runtime.selectedSkillId]);
+  }, [virtualize, rows.length, scopeKey, snapshot.revision, runtime.isWide, runtime.selectedSkillId]);
 
   const rowVirtualizer = useVirtualizer<HTMLElement, HTMLLIElement>({
-    count: filtered.length,
+    count: rows.length,
     getScrollElement: () => document.getElementById('main'),
-    estimateSize: () => ROW_ESTIMATE,
+    estimateSize: (index) => (rows[index]?.kind === 'skill' ? ROW_ESTIMATE : 46),
     overscan: 6,
     scrollMargin,
-    getItemKey: (index) => filtered[index]?.id ?? index,
+    getItemKey: (index) => rows[index]?.key ?? index,
     enabled: virtualize,
   });
 
@@ -179,12 +427,119 @@ export function Inventory({ searchRef }: InventoryProps) {
     openSkill(skill.id);
   };
 
-  const renderRow = (skill: SkillView, virtualRow?: { index: number; start: number }) => {
+  const toggleAgentChoice = (id: string): void => {
+    setBatchAgents((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const runBatchActivation = async (enabled: boolean): Promise<void> => {
+    if (batchBusy) return;
+    if (selectedSkills.length === 0) return;
+    const agentIds = agents.filter((agent) => batchAgents.has(agent.id)).map((agent) => agent.id);
+    if (agentIds.length === 0) {
+      toast.error('请至少选择一个 Agent');
+      return;
+    }
+    setBatchBusy(true);
+    try {
+      const result = await api.batchSetActivation({
+        skillIds: selectedSkills.map((skill) => skill.id),
+        agentIds,
+        scopeKey: batchScope,
+        enabled,
+      });
+      adopt(result.snapshot);
+      const nonOk = result.results.filter((item) => item.outcome !== 'ok');
+      const view: BatchResultView = {
+        title: result.message,
+        summary: result.summary,
+        items: result.results.map((item) => ({
+          key: `${item.skillId}:${item.agentId}`,
+          label: `${item.skillName} · ${item.agentName}`,
+          tone: item.outcome,
+          message: item.message,
+        })),
+      };
+      setBatchResult(view);
+      if (result.summary.failed > 0 || result.summary.skipped > 0) {
+        toast.warning(result.message, {
+          description: nonOk
+            .slice(0, 3)
+            .map((item) => `${item.skillName} · ${item.agentName}：${item.message}`)
+            .join('\n'),
+        });
+      } else {
+        toast.success(result.message);
+      }
+      setSelectedIds(new Set());
+    } catch (error) {
+      toast.error(enabled ? '批量启用没有完成' : '批量停用没有完成', { description: errorMessage(error) });
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleConfirmRemove = async (): Promise<void> => {
+    if (removing) return;
+    setRemoving(true);
+    setRemoveError(null);
+    try {
+      const affected = removeLocalChanges
+        ? selectedSkills
+        : selectedSkills.filter((skill) => !dirtySelected.some((dirty) => dirty.id === skill.id));
+      const result = await api.batchRemoveSkills({
+        skillIds: affected.map((skill) => skill.id),
+        ...(removeLocalChanges ? { includeLocalChanges: true } : {}),
+      });
+      adopt(result.snapshot);
+      setRemoveOpen(false);
+      setRemoveLocalChanges(false);
+      setBatchResult({
+        title: result.message,
+        summary: result.summary,
+        items: result.results.map((item) => ({
+          key: item.skillId,
+          label: item.skillName,
+          tone: item.outcome,
+          message: item.message,
+        })),
+      });
+      if (result.summary.failed > 0 || result.summary.skipped > 0) {
+        toast.warning(result.message, {
+          description: result.results
+            .filter((item) => item.outcome !== 'ok')
+            .slice(0, 3)
+            .map((item) => `${item.skillName}：${item.message}`)
+            .join('\n'),
+        });
+      } else {
+        toast.success(result.message, {
+          description: result.results
+            .filter((item) => item.preservedPath)
+            .slice(0, 1)
+            .map((item) => item.message)
+            .join('\n'),
+        });
+      }
+      setSelectedIds(new Set());
+    } catch (error) {
+      setRemoveError(errorMessage(error));
+    } finally {
+      setRemoving(false);
+    }
+  };
+
+  const skillRowFor = (skill: SkillView, virtualRow?: { index: number; start: number }) => {
     const summary = summaries.get(skill.id);
     if (!summary) return null;
+    const selectable = isGlobal || skill.ownerScope === scopeKey;
     return (
       <SkillRow
-        key={skill.id}
+        key={`skill:${skill.id}`}
         skill={skill}
         agents={agents}
         snapshot={snapshot}
@@ -196,6 +551,8 @@ export function Inventory({ searchRef }: InventoryProps) {
         onOpen={() => openSkill(skill.id)}
         onBookmark={(agent, state) => handleBookmark(skill, agent, state)}
         activationKeyFor={activationKey}
+        selectedForBatch={selectable && selectedIds.has(skill.id)}
+        onToggleSelect={selectable ? () => toggleSelectSkill(skill.id) : undefined}
         rowRef={virtualRow ? rowVirtualizer.measureElement : undefined}
         virtualIndex={virtualRow?.index}
         style={
@@ -213,6 +570,89 @@ export function Inventory({ searchRef }: InventoryProps) {
     );
   };
 
+  const renderRow = (row: TreeRow, virtualRow?: { index: number; start: number }) => {
+    const style = virtualRow
+      ? {
+          position: 'absolute' as const,
+          top: 0,
+          left: 0,
+          width: '100%',
+          transform: `translateY(${virtualRow.start - scrollMargin}px)`,
+        }
+      : undefined;
+    const virtualProps = virtualRow
+      ? { ref: rowVirtualizer.measureElement, 'data-index': virtualRow.index }
+      : {};
+    if (row.kind === 'skill') {
+      return skillRowFor(row.skill, virtualRow);
+    }
+    const selectedCount = row.skillIds.filter((id) => selectedIds.has(id)).length;
+    const allSelected = row.skillIds.length > 0 && selectedCount === row.skillIds.length;
+    const someSelected = selectedCount > 0 && selectedCount < row.skillIds.length;
+    const stats = row.skillIds.reduce(
+      (acc, id) => {
+        const summary = summaries.get(id);
+        if (summary?.enabled) acc.enabled += 1;
+        if (summary?.attention) acc.attention += 1;
+        return acc;
+      },
+      { enabled: 0, attention: 0 },
+    );
+    return (
+      <li
+        {...virtualProps}
+        key={row.key}
+        style={style}
+        className={cn('tree-row', 'tree-group', row.collapsed && 'is-collapsed')}
+      >
+        <div className="tree-row__inner">
+          {row.selectable ? (
+            <Checkbox.Root
+              className="checkbox"
+              aria-label={`选择「${row.label}」下全部技能`}
+              checked={allSelected ? true : someSelected ? 'indeterminate' : false}
+              onCheckedChange={(checked) => toggleSelectMany(row.skillIds, checked === true)}
+            >
+              <Checkbox.Indicator className="checkbox__indicator">
+                {someSelected ? (
+                  <Minus size={12} strokeWidth={2.8} aria-hidden="true" />
+                ) : (
+                  <Check size={12} strokeWidth={2.8} aria-hidden="true" />
+                )}
+              </Checkbox.Indicator>
+            </Checkbox.Root>
+          ) : (
+            <span className="tree-row__check-spacer" aria-hidden="true" />
+          )}
+          <button
+            type="button"
+            className="tree-toggle"
+            aria-expanded={!row.collapsed}
+            onClick={() => toggleCollapsed(row.key.replace(/^row:/, ''))}
+          >
+            {row.collapsed ? (
+              <ChevronRight size={15} strokeWidth={2} aria-hidden="true" />
+            ) : (
+              <ChevronDown size={15} strokeWidth={2} aria-hidden="true" />
+            )}
+            {row.collapsed ? (
+              <Folder size={16} strokeWidth={1.8} aria-hidden="true" />
+            ) : (
+              <FolderOpen size={16} strokeWidth={1.8} aria-hidden="true" />
+            )}
+            <span className="tree-row__label">{row.label}</span>
+            <span className="tree-row__scope">{row.scopeLabel}</span>
+            <span className="tree-row__meta">
+              {row.skillIds.length} 个技能
+              {stats.enabled > 0 ? ` · 已启用 ${stats.enabled}` : ''}
+              {stats.attention > 0 ? ` · 需留意 ${stats.attention}` : ''}
+            </span>
+          </button>
+        </div>
+      </li>
+    );
+  };
+
   const workspaceName = workspace?.name ?? scopeName;
 
   return (
@@ -226,56 +666,86 @@ export function Inventory({ searchRef }: InventoryProps) {
           <h1 className="display-title">{isGlobal ? '技能库存' : workspaceName}</h1>
           <p className="page-lede">
             {isGlobal
-              ? `当前为全局作用域，${agents.length} 个 Agent 可接收技能；这里的启用对所有工作区生效。`
-              : `当前为工作区作用域，${agents.length} 个 Agent 可接收技能；这里的启用只对「${workspaceName}」生效。`}
+              ? '当前为全局作用域，只显示全局书库里的技能；在全局启用的技能对所有工作区生效。'
+              : `当前为「${workspaceName}」工作区，只显示项目自己的技能；目录原地读取，不改写项目文件。`}
           </p>
         </div>
         <div className="page-head__actions">
-          <button type="button" className="btn btn--primary" onClick={openAddSource}>
-            <Plus size={15} strokeWidth={2.2} aria-hidden="true" />
-            添加远端来源
-          </button>
-        </div>
-      </header>
-
-      {total === 0 ? (
-        <section className="empty-state empty-state--inventory" aria-labelledby="empty-shelf-title">
-          <ShelfEmptyArt className="empty-state__art" />
-          <h2 id="empty-shelf-title" className="empty-state__title">
-            书架还空着
-          </h2>
-          <p className="empty-state__text">
-            从 GitHub 添加一个远端来源，或把自写技能放进本地目录，它们会自动出现在这里。
-          </p>
-          <div className="empty-state__actions">
+          {isGlobal ? (
             <button type="button" className="btn btn--primary" onClick={openAddSource}>
               <Plus size={15} strokeWidth={2.2} aria-hidden="true" />
               添加远端来源
             </button>
-            <button
-              type="button"
-              className="btn btn--quiet"
-              onClick={() => void openPath({ kind: 'default-local' })}
-            >
-              <FolderOpen size={15} strokeWidth={1.8} aria-hidden="true" />
-              打开本地目录
+          ) : (
+            <button type="button" className="btn btn--primary" onClick={() => setPickerOpen(true)}>
+              <LibraryBig size={15} strokeWidth={2} aria-hidden="true" />
+              从全局书库启用…
             </button>
-          </div>
-          <p className="empty-state__hint">
-            默认会扫描 <code>{app.defaultLocalDirDisplay}</code>：把自写技能放进{' '}
-            <code>&lt;name&gt;/SKILL.md</code> 就会被自动发现。内容只读托管，不会被改写。
-            {snapshot.workspaces.length === 0 ? (
-              <>
-                {' '}
-                还没有工作区？也可以
-                <button type="button" className="link-btn" onClick={openAddWorkspace}>
-                  添加工作区
-                </button>
-                ，为某个项目单独启用技能。
-              </>
-            ) : null}
-          </p>
-        </section>
+          )}
+        </div>
+      </header>
+
+      {!isGlobal && inheritedGlobal.length > 0 ? (
+        <div className="notice notice--banner workspace-inherit-note" role="status">
+          <Info size={16} strokeWidth={1.8} aria-hidden="true" />
+          <span className="notice__text">
+            另有 {inheritedGlobal.length} 个全局启用的技能对所有工作区生效。
+          </span>
+          <button type="button" className="btn btn--soft btn--sm" onClick={() => setScope('global')}>
+            查看全局
+          </button>
+        </div>
+      ) : null}
+
+      {total === 0 ? (
+        isGlobal ? (
+          <section className="empty-state empty-state--inventory" aria-labelledby="empty-shelf-title">
+            <ShelfEmptyArt className="empty-state__art" />
+            <h2 id="empty-shelf-title" className="empty-state__title">
+              全局书库还空着
+            </h2>
+            <p className="empty-state__text">
+              从 GitHub 添加一个远端来源，或把自写技能放进本地目录，它们会自动出现在这里。
+            </p>
+            <div className="empty-state__actions">
+              <button type="button" className="btn btn--primary" onClick={openAddSource}>
+                <Plus size={15} strokeWidth={2.2} aria-hidden="true" />
+                添加远端来源
+              </button>
+              <button
+                type="button"
+                className="btn btn--quiet"
+                onClick={() => void openPath({ kind: 'default-local' })}
+              >
+                <FolderPlus size={15} strokeWidth={1.8} aria-hidden="true" />
+                打开本地目录
+              </button>
+            </div>
+            <p className="empty-state__hint">
+              默认会扫描 <code>{app.defaultLocalDirDisplay}</code>：把自写技能放进{' '}
+              <code>&lt;name&gt;/SKILL.md</code> 就会被自动发现。内容只读托管，不会被改写。工作区项目里的技能只在各自的工作区书架中显示。
+            </p>
+          </section>
+        ) : (
+          <section className="empty-state empty-state--inventory" aria-labelledby="empty-workspace-title">
+            <ShelfEmptyArt className="empty-state__art" />
+            <h2 id="empty-workspace-title" className="empty-state__title">
+              「{workspaceName}」还没有技能
+            </h2>
+            <p className="empty-state__text">
+              把技能放进项目自己的 Agent 技能目录（例如 <code>.claude/skills/&lt;name&gt;/SKILL.md</code>），SkillShelf 会原地读取并显示在这里。
+            </p>
+            <div className="empty-state__actions">
+              <button type="button" className="btn btn--primary" onClick={() => setPickerOpen(true)}>
+                <LibraryBig size={15} strokeWidth={2} aria-hidden="true" />
+                从全局书库启用…
+              </button>
+            </div>
+            <p className="empty-state__hint">
+              只读取项目目录，不会移动、复制或改写其中的文件。全局书库里的技能可以按需启用到这里，不会混入项目技能列表。
+            </p>
+          </section>
+        )
       ) : (
         <>
           {agents.length === 0 ? (
@@ -324,24 +794,22 @@ export function Inventory({ searchRef }: InventoryProps) {
                   </span>
                 )}
               </div>
-              {sourceOptions.length > 1 ? (
-                <label className="select-field">
-                  <span className="sr-only">按来源筛选</span>
-                  <select
-                    className="select-field__control"
-                    aria-label="按来源筛选"
-                    value={sourceFilter}
-                    onChange={(event) => setSourceFilter(event.target.value)}
-                  >
-                    {sourceOptions.map((option) => (
-                      <option key={option.value} value={option.value}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown size={14} strokeWidth={1.8} aria-hidden="true" className="select-field__chevron" />
-                </label>
-              ) : null}
+              <button
+                type="button"
+                className="btn btn--quiet btn--sm"
+                onClick={() => setAllExpanded(true)}
+                title="展开全部分组"
+              >
+                全部展开
+              </button>
+              <button
+                type="button"
+                className="btn btn--quiet btn--sm"
+                onClick={() => setAllExpanded(false)}
+                title="折叠全部分组"
+              >
+                全部折叠
+              </button>
             </div>
 
             <div className="inventory-tools__bottom">
@@ -371,6 +839,121 @@ export function Inventory({ searchRef }: InventoryProps) {
             </div>
           </div>
 
+          {selectedSkills.length > 0 ? (
+            <div className="batch-bar" role="region" aria-label="批量操作">
+              <div className="batch-bar__head">
+                <strong>已选 {selectedSkills.length} 个技能</strong>
+                <button type="button" className="link-btn link-btn--small" onClick={() => setSelectedIds(new Set())}>
+                  清除选择
+                </button>
+              </div>
+              <div className="batch-bar__controls">
+                <label className="batch-choice__field">
+                  <span>作用域</span>
+                  {isGlobal ? (
+                    <select
+                      className="select-field__control select-field__control--compact"
+                      aria-label="批量操作作用域"
+                      value={batchScope}
+                      onChange={(event) => setBatchScope(event.target.value)}
+                    >
+                      <option value="global">全局</option>
+                      {snapshot.workspaces.map((item) => (
+                        <option key={item.id} value={item.id}>
+                          {item.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span className="batch-choice__fixed">{scopeName}</span>
+                  )}
+                </label>
+                <div className="batch-choice__agents" role="group" aria-label="批量操作的 Agent">
+                  {agents.length === 0 ? (
+                    <span className="muted-text">没有可用的 Agent，只能批量移除。</span>
+                  ) : (
+                    agents.map((agent) => {
+                      const on = batchAgents.has(agent.id);
+                      return (
+                        <button
+                          key={agent.id}
+                          type="button"
+                          className={cn('chip chip--small', on && 'is-active')}
+                          aria-pressed={on}
+                          onClick={() => toggleAgentChoice(agent.id)}
+                        >
+                          {agent.name}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+                <div className="batch-bar__actions">
+                  <button
+                    type="button"
+                    className="btn btn--primary btn--sm"
+                    disabled={batchBusy || agents.length === 0 || batchAgents.size === 0}
+                    aria-busy={batchBusy || undefined}
+                    onClick={() => void runBatchActivation(true)}
+                  >
+                    批量启用
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--soft btn--sm"
+                    disabled={batchBusy || agents.length === 0 || batchAgents.size === 0}
+                    onClick={() => void runBatchActivation(false)}
+                  >
+                    <Square size={13} strokeWidth={1.9} aria-hidden="true" />
+                    批量停用
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--quiet btn--sm btn--danger-text"
+                    disabled={batchBusy}
+                    onClick={() => {
+                      setRemoveError(null);
+                      setRemoveLocalChanges(false);
+                      setRemoveOpen(true);
+                    }}
+                  >
+                    <Trash2 size={14} strokeWidth={1.8} aria-hidden="true" />
+                    批量移除…
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : null}
+
+          {batchResult ? (
+            <details className="batch-result" open={batchResult.summary.failed > 0 || batchResult.summary.skipped > 0}>
+              <summary className="batch-result__summary">
+                <span>{batchResult.title}</span>
+                <span className="batch-result__counts">
+                  成功 {batchResult.summary.ok} · 跳过 {batchResult.summary.skipped} · 失败 {batchResult.summary.failed}
+                </span>
+                <button
+                  type="button"
+                  className="link-btn link-btn--small"
+                  onClick={(event) => {
+                    event.preventDefault();
+                    setBatchResult(null);
+                  }}
+                >
+                  收起
+                </button>
+              </summary>
+              <ul className="batch-result__list">
+                {batchResult.items.map((item) => (
+                  <li key={item.key} className={cn('batch-result__item', `is-${item.tone}`)}>
+                    <span className="batch-result__label">{item.label}</span>
+                    <span className="batch-result__message">{item.message}</span>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          ) : null}
+
           {filtered.length === 0 ? (
             <div className="empty-state empty-state--filtered">
               <span className="empty-state__sigil" aria-hidden="true">
@@ -394,14 +977,14 @@ export function Inventory({ searchRef }: InventoryProps) {
                   ? { height: `${Math.max(0, rowVirtualizer.getTotalSize() - scrollMargin)}px` }
                   : undefined
               }
-              aria-label={`技能列表（${scopeName} 作用域）`}
+              aria-label={`技能目录（${scopeName} 作用域）`}
             >
               {virtualize
                 ? rowVirtualizer.getVirtualItems().map((virtualRow) => {
-                    const skill = filtered[virtualRow.index];
-                    return skill ? renderRow(skill, { index: virtualRow.index, start: virtualRow.start }) : null;
+                    const row = rows[virtualRow.index];
+                    return row ? renderRow(row, { index: virtualRow.index, start: virtualRow.start }) : null;
                   })
-                : filtered.map((skill) => renderRow(skill))}
+                : rows.map((row) => renderRow(row))}
             </ul>
           )}
 
@@ -420,7 +1003,7 @@ export function Inventory({ searchRef }: InventoryProps) {
                 </span>
                 <span className="inventory-foot__note">
                   <TriangleAlert size={11} strokeWidth={2} aria-hidden="true" />
-                  需留意的技能排在前面
+                  需留意的技能排在组内前面
                 </span>
               </>
             ) : null}
@@ -437,6 +1020,76 @@ export function Inventory({ searchRef }: InventoryProps) {
           </div>
         </>
       )}
+
+      <GlobalShelfPicker
+        open={pickerOpen}
+        onOpenChange={setPickerOpen}
+        workspaceId={isGlobal ? null : scopeKey}
+        workspaceName={workspaceName}
+      />
+
+      <ConfirmDialog
+        open={removeOpen}
+        onOpenChange={(open) => {
+          if (!open) setRemoveOpen(false);
+        }}
+        kicker="批量移除"
+        title={`从书架移除 ${removeLocalChanges ? selectedSkills.length : selectedSkills.length - dirtySelected.length} 个技能？`}
+        tone="danger"
+        confirmLabel={
+          removeLocalChanges
+            ? `移除并删除 ${dirtySelected.length} 个技能的本地改动`
+            : `移除 ${selectedSkills.length - dirtySelected.length} 个技能`
+        }
+        cancelLabel="先保留"
+        pending={removing}
+        error={removeError}
+        onConfirm={() => void handleConfirmRemove()}
+        description={
+          isGlobal ? (
+            <>
+              远端技能会删除其受管副本与应用创建的链接，非应用创建的链接保留；本地技能只注销记录，
+              <strong>磁盘上的本地文件保留，不会删除</strong>。被占用或有本地改动未确认的项会跳过并逐项说明。
+            </>
+          ) : (
+            <>
+              工作区技能会从书架隐藏，<strong>项目目录与其中的文件保留在原处</strong>，后续扫描不再自动纳入；本应用创建的启用链接会移除，被占用的项会跳过并逐项说明。
+            </>
+          )
+        }
+      >
+        <div className="confirm-summary">
+          <p>
+            {isGlobal
+              ? `本次选中 ${selectedSkills.length} 个：远端 ${selectedSkills.filter((skill) => skill.origin === 'remote').length} 个，本地 ${selectedSkills.filter((skill) => skill.origin === 'local').length} 个。`
+              : `本次选中 ${selectedSkills.length} 个工作区技能。`}
+          </p>
+          {dirtySelected.length > 0 ? (
+            <div className="confirm-local-changes">
+              <label className="batch-option">
+                <input
+                  type="checkbox"
+                  checked={removeLocalChanges}
+                  onChange={(event) => setRemoveLocalChanges(event.target.checked)}
+                />
+                <span>
+                  同时删除 {dirtySelected.length} 个包含本地改动的远端技能
+                  {removeLocalChanges ? '（无法恢复）' : '（默认保留，不移除）'}
+                </span>
+              </label>
+              <ul className="confirm__list" aria-label="包含本地改动的技能">
+                {dirtySelected.map((skill) => (
+                  <li key={skill.id}>
+                    <span className="confirm__list-name">{skill.name}</span>
+                    <span className="confirm__list-meta">{skill.statusLabel}</span>
+                    <code>{skill.homeDisplayPath}</code>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </div>
+      </ConfirmDialog>
     </div>
   );
 }

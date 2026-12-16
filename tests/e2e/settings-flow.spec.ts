@@ -54,7 +54,9 @@ test('settings persist theme, manage local discovery, and close the custom-agent
   await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe('light');
   await expect.poll(async () => (await readSnapshot(page)).settings.theme).toBe('light');
 
-  // Background refresh interval and tray preference are persisted through the UI.
+  // Background refresh starts off and can be enabled explicitly.
+  await expect(page.locator('#setting-interval')).toHaveValue('0');
+  await expect(page.locator('#setting-interval option:checked')).toHaveText('关闭（仅手动刷新）');
   await page.locator('#setting-interval').selectOption('60');
   await expect.poll(async () => (await readSnapshot(page)).settings.refreshIntervalMinutes).toBe(60);
   await page.locator('#setting-tray').click();
@@ -121,6 +123,8 @@ test('settings persist theme, manage local discovery, and close the custom-agent
   await quietRow.locator('.skill-row__main').click();
   await expect(page.locator('.inspector-dock .inspector')).toBeVisible();
   await expect(page.locator('.inspector')).toContainText('Atlas');
+  await expect(page.locator('.inspector')).not.toContainText('未验证');
+  await page.locator('.inspector').getByRole('button', { name: '图例与说明' }).click();
   await expect(page.locator('.inspector')).toContainText('未验证');
   await expect(page.locator('.inspector')).toContainText('新会话启动时');
   await page.keyboard.press('Escape');

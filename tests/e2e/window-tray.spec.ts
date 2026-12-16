@@ -54,8 +54,10 @@ test('frameless window controls work and closing follows the close-to-tray prefe
   await expect.poll(async () => (await windowState()).minimized).toBe(false);
 
   // Default preference: closing hides to the tray and the app keeps running.
+  // The title-bar button hides the window through the real preload/IPC path;
+  // dispatch the DOM click so Playwright does not wait on a hidden page's mouse ack.
   expect((await readSnapshot(page)).settings.closeToTray).toBe(true);
-  await page.getByRole('button', { name: '关闭窗口' }).click();
+  await page.getByRole('button', { name: '关闭窗口' }).dispatchEvent('click');
   await expect.poll(async () => (await windowState()).visible).toBe(false);
   // The BrowserWindow is hidden; the app process and window stay alive for the tray.
   expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
@@ -74,7 +76,7 @@ test('frameless window controls work and closing follows the close-to-tray prefe
   await page.locator('#setting-tray').click();
   await expect.poll(async () => (await readSnapshot(page)).settings.closeToTray).toBe(false);
   const closed = app.waitForEvent('close', { timeout: 15_000 });
-  await page.getByRole('button', { name: '关闭窗口' }).click();
+  await page.getByRole('button', { name: '关闭窗口' }).dispatchEvent('click');
   await closed;
   expect(session.errors).toEqual([]);
 });

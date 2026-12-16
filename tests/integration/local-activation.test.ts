@@ -232,7 +232,7 @@ describe('local discovery and activation lifecycle', () => {
   });
 
   it('adopts a pre-existing link found in a secondary multi-root Agent directory', async () => {
-    const home = await writeSkill(box.skillsDir, 'dual-root');
+    const home = await writeSkill(path.join(box.root, 'external-skills'), 'dual-root');
     await ensureDir(path.join(box.home, '.dsh', 'skills'));
     const link = path.join(box.home, '.agents', 'skills', 'dual-root');
     await linkDir(home, link);
@@ -257,6 +257,30 @@ describe('local discovery and activation lifecycle', () => {
     expect(await pathExists(link)).toBe(false);
     expect(await pathExists(path.join(box.home, '.dsh', 'skills', 'dual-root'))).toBe(false);
     expect(await pathExists(home)).toBe(true);
+  });
+});
+
+describe('defaults', () => {
+  it('uses ~/.agents/skills as the local discovery directory and keeps auto refresh off by default', async () => {
+    const snapshot = await box.service.getSnapshot();
+    expect(snapshot.settings.refreshIntervalMinutes).toBe(0);
+    const bootstrap = box.service.getBootstrap({
+      name: 'SkillShelf',
+      version: '0.1.0',
+      platform: process.platform === 'win32' ? 'win32' : process.platform === 'darwin' ? 'darwin' : 'linux',
+      isPackaged: false,
+    });
+    expect(bootstrap.app.defaultLocalDir).toBe(path.join(box.home, '.agents', 'skills'));
+    expect(bootstrap.app.defaultLocalDirDisplay).toBe('~/.agents/skills');
+    expect(snapshot.localDirs.find((dir) => dir.isDefault)?.displayPath).toBe('~/.agents/skills');
+
+    const enabled = await box.service.updateSettings({ refreshIntervalMinutes: 60 });
+    expect(enabled.snapshot.settings.refreshIntervalMinutes).toBe(60);
+    const disabled = await box.service.updateSettings({ refreshIntervalMinutes: 0 });
+    expect(disabled.snapshot.settings.refreshIntervalMinutes).toBe(0);
+    await expect(box.service.updateSettings({ refreshIntervalMinutes: 2 })).rejects.toMatchObject({
+      code: 'VALIDATION',
+    });
   });
 });
 
@@ -289,7 +313,11 @@ describe('shadowing and conflicts', () => {
     expect(workspaceCell.via).toBe('other');
     expect(workspaceCell.shadowedBy?.kind).toBe('unmanaged-skill');
     expect(workspaceCell.shadowedBy?.path).toBe(path.join(project, '.claude', 'skills', 'shared-name'));
-    expect(workspaceCell.note).toContain('同名技能');
+    expect(workspaceCell.note).toContain('同名技能 shared-name');
+    expect(workspaceCell.note).toContain(path.join(project, '.claude', 'skills', 'shared-name'));
+    expect(workspaceCell.note).toContain('SkillShelf 里的 shared-name（~/.agents/skills/shared-name）');
+    expect(workspaceCell.note).toContain('改名或移走');
+    expect(workspaceCell.note).not.toContain('更高优先级');
     // The managed projection still exists in the global root.
     expect(await pathExists(path.join(box.home, '.claude', 'skills', 'shared-name'))).toBe(true);
     // Removing the unmanaged copy exposes the global projection again in that workspace.
@@ -322,7 +350,7 @@ describe('shadowing and conflicts', () => {
     expect(blocked.outcome).toBe('blocked');
     expect(blocked.undoToken).toBeUndefined();
     expect(await fs.readFile(path.join(occupied, 'notes.txt'), 'utf8')).toBe('user-owned content');
-    const issue = blocked.snapshot.inbox.issues.find(
+    const issue = blocked.snapshot.issues.find(
       (item) => item.status === 'open' && item.skillId === skill.id && item.kind === 'activation-blocked',
     );
     expect(issue).toBeDefined();
@@ -337,11 +365,11 @@ describe('shadowing and conflicts', () => {
     expect(resolved.snapshot.activations.find(
       (item) => item.skillId === skill.id && item.agentId === 'claude-code' && item.scopeKey === 'global',
     )?.status).toBe('active');
-    expect(resolved.snapshot.inbox.issues.some((item) => item.id === issue!.id && item.status === 'open')).toBe(false);
+    expect(resolved.snapshot.issues.some((item) => item.id === issue!.id && item.status === 'open')).toBe(false);
     expect(await pathExists(path.join(box.home, '.claude', 'skills', 'blocked-skill'))).toBe(true);
   });
 
-  it('reports an externally removed projection as inconsistent and can repair or forget it', async () => {
+  it('automatically forgets projections removed outside the app and can re-enable later', async () => {
     await writeSkill(box.skillsDir, 'broken-link');
     const snapshot = await box.service.scan();
     const skill = snapshot.skills.find((item) => item.name === 'broken-link')!;
@@ -355,25 +383,79 @@ describe('shadowing and conflicts', () => {
     const target = path.join(box.home, '.claude', 'skills', 'broken-link');
     await fs.unlink(target);
     const afterBreak = await box.service.scan();
-    const relation = findActivation(afterBreak, skill.id, 'claude-code', 'global')!;
-    expect(relation.status).toBe('broken');
-    expect(afterBreak.effective[skill.id]!['claude-code']!.global.status).toBe('inconsistent');
-    const issue = afterBreak.inbox.issues.find(
-      (item) => item.status === 'open' && item.kind === 'activation-broken' && item.skillId === skill.id,
-    );
-    expect(issue).toBeDefined();
-    const repaired = await box.service.resolveIssue({ issueId: issue!.id, action: 'retry-activation' });
-    expect(findActivation(repaired.snapshot, skill.id, 'claude-code', 'global')?.status).toBe('active');
-    expect((await box.service.scan()).inbox.issues.some((item) => item.id === issue!.id && item.status === 'open')).toBe(false);
-
-    await fs.unlink(target);
-    const brokenAgain = await box.service.scan();
-    const issue2 = brokenAgain.inbox.issues.find(
-      (item) => item.status === 'open' && item.kind === 'activation-broken' && item.skillId === skill.id,
-    )!;
-    const forgotten = await box.service.resolveIssue({ issueId: issue2.id, action: 'forget-activation' });
-    expect(findActivation(forgotten.snapshot, skill.id, 'claude-code', 'global')).toBeUndefined();
+    expect(findActivation(afterBreak, skill.id, 'claude-code', 'global')).toBeUndefined();
+    expect(afterBreak.activations).toHaveLength(0);
+    expect(afterBreak.effective[skill.id]!['claude-code']!.global.status).toBe('not-visible');
+    expect(afterBreak.issues.some((item) => item.status === 'open' && item.skillId === skill.id)).toBe(false);
+    expect(afterBreak.skills.some((item) => item.id === skill.id)).toBe(true);
     expect(await pathExists(skill.homePath)).toBe(true);
+
+    const reenabled = await box.service.setActivation({
+      skillId: skill.id,
+      agentId: 'claude-code',
+      scopeKey: 'global',
+      enabled: true,
+    });
+    expect(reenabled.verified).toBe(true);
+    expect(findActivation(reenabled.snapshot, skill.id, 'claude-code', 'global')?.status).toBe('active');
+    expect(await pathExists(target)).toBe(true);
+  });
+
+  it('keeps an occupied projection as an issue and repairs it on retry', async () => {
+    await writeSkill(box.skillsDir, 'occupied-link');
+    const snapshot = await box.service.scan();
+    const skill = snapshot.skills.find((item) => item.name === 'occupied-link')!;
+    const enabled = await box.service.setActivation({
+      skillId: skill.id,
+      agentId: 'claude-code',
+      scopeKey: 'global',
+      enabled: true,
+    });
+    expect(enabled.verified).toBe(true);
+    const target = path.join(box.home, '.claude', 'skills', 'occupied-link');
+    await fs.unlink(target);
+    await ensureDir(target);
+    await fs.writeFile(path.join(target, 'notes.txt'), 'user-owned content', 'utf8');
+
+    const blocked = await box.service.scan();
+    const relation = findActivation(blocked, skill.id, 'claude-code', 'global')!;
+    expect(relation.status).toBe('blocked');
+    const issue = blocked.issues.find(
+      (item) => item.status === 'open' && item.kind === 'activation-blocked' && item.skillId === skill.id,
+    )!;
+    expect(issue).toBeDefined();
+    expect(issue.actions.map((action) => action.id)).toEqual(
+      expect.arrayContaining(['retry-activation', 'forget-activation']),
+    );
+    expect(await fs.readFile(path.join(target, 'notes.txt'), 'utf8')).toBe('user-owned content');
+
+    await fs.rm(target, { recursive: true, force: true });
+    const repaired = await box.service.resolveIssue({ issueId: issue.id, action: 'retry-activation' });
+    expect(findActivation(repaired.snapshot, skill.id, 'claude-code', 'global')?.status).toBe('active');
+    expect(repaired.snapshot.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(false);
+    expect(await pathExists(target)).toBe(true);
+  });
+
+  it('silently cleans activation records and links when the Home disappears', async () => {
+    const home = await writeSkill(box.skillsDir, 'vanishing-skill');
+    const snapshot = await box.service.scan();
+    const skill = snapshot.skills.find((item) => item.name === 'vanishing-skill')!;
+    const enabled = await box.service.setActivation({
+      skillId: skill.id,
+      agentId: 'claude-code',
+      scopeKey: 'global',
+      enabled: true,
+    });
+    expect(enabled.verified).toBe(true);
+    const target = path.join(box.home, '.claude', 'skills', 'vanishing-skill');
+    await fs.rm(home, { recursive: true, force: true });
+
+    const after = await box.service.scan();
+    expect(findActivation(after, skill.id, 'claude-code', 'global')).toBeUndefined();
+    expect(after.activations).toHaveLength(0);
+    expect(after.skills.some((item) => item.id === skill.id)).toBe(false);
+    expect(after.issues.filter((item) => item.status === 'open' && item.skillId === skill.id)).toHaveLength(0);
+    expect(await pathExists(target)).toBe(false);
   });
 });
 

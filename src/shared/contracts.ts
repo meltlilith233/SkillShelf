@@ -113,6 +113,8 @@ export interface RemoteInfo {
   label: string;
   refLabel: string;
   subPath: string | null;
+  /** Repository-relative path of this skill, e.g. `skills/engineering/implement`. */
+  pathInSource: string;
   commit: string;
   commitShort: string;
 }
@@ -127,6 +129,13 @@ export interface SkillView {
   name: string;
   description: string;
   origin: Origin;
+  /**
+   * Shelf this skill belongs to: `'global'` for the global shelf, or a
+   * workspace id for a skill living in that project's Agent directories.
+   * Workspace skills are indexed in place and can only be activated in their
+   * owning workspace.
+   */
+  ownerScope: ScopeKey;
   homePath: string;
   homeDisplayPath: string;
   remote?: RemoteInfo;
@@ -205,7 +214,7 @@ export type EffectiveStatus =
   | 'inconsistent'
   | 'not-visible';
 
-export type EffectiveVia = 'global' | 'workspace' | 'native' | 'other' | 'none';
+export type EffectiveVia = 'global' | 'workspace' | 'native' | 'agent-copy' | 'other' | 'none';
 
 /**
  * Evaluated for a context: `scopeKey === 'global'` reads only user-level roots;
@@ -253,6 +262,60 @@ export interface UndoRequest {
   undoToken: string;
 }
 
+export type BatchItemOutcome = 'ok' | 'skipped' | 'failed';
+
+export interface BatchSummary {
+  ok: number;
+  skipped: number;
+  failed: number;
+}
+
+export interface BatchActivationRequest {
+  skillIds: string[];
+  agentIds: string[];
+  scopeKey: ScopeKey;
+  enabled: boolean;
+}
+
+export interface BatchActivationItem {
+  skillId: string;
+  skillName: string;
+  agentId: string;
+  agentName: string;
+  outcome: BatchItemOutcome;
+  verified: boolean;
+  message: string;
+}
+
+export interface BatchActivationResult {
+  snapshot: Snapshot;
+  results: BatchActivationItem[];
+  summary: BatchSummary;
+  message: string;
+}
+
+export interface BatchRemoveSkillsRequest {
+  skillIds: string[];
+  /** Required to remove remote skills that contain local changes. */
+  includeLocalChanges?: boolean;
+}
+
+export interface BatchRemoveItem {
+  skillId: string;
+  skillName: string;
+  outcome: BatchItemOutcome;
+  /** Where preserved local files remain on disk, when applicable. */
+  preservedPath?: string;
+  message: string;
+}
+
+export interface BatchRemoveSkillsResult {
+  snapshot: Snapshot;
+  results: BatchRemoveItem[];
+  summary: BatchSummary;
+  message: string;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Remote sources                                                              */
 /* -------------------------------------------------------------------------- */
@@ -273,6 +336,17 @@ export interface SourceCandidate {
   skillFile: string;
   alreadyInstalled: boolean;
   installable: boolean;
+  reason?: string;
+}
+
+/** One row of a source repository's complete skill catalog, as shown in the source catalog browser. */
+export interface SourceCatalogSkill {
+  name: string;
+  description: string;
+  pathInSource: string;
+  skillFile: string;
+  /** installed: in the shelf; available: can be added; blocked: name conflicts with an unrelated shelf skill. */
+  state: 'installed' | 'available' | 'blocked';
   reason?: string;
 }
 
@@ -303,6 +377,11 @@ export interface InstallSourceResult {
   message: string;
 }
 
+export interface InstallSourceSkillsRequest {
+  sourceId: string;
+  selectedNames: string[];
+}
+
 export interface RemoveSourceRequest {
   sourceId: string;
   /** Required when any installed skill contains local changes. */
@@ -321,6 +400,8 @@ export interface SourceView {
   lastCommit?: string;
   lastCommitShort?: string;
   installedSkillNames: string[];
+  /** Complete repository catalog with each skill's shelf state. */
+  skills: SourceCatalogSkill[];
   lastCheckedAt?: string;
   lastRefreshedAt?: string;
   lastStatus: SourceLastStatus;
@@ -329,13 +410,13 @@ export interface SourceView {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Refresh receipts and inbox                                                  */
+/* Refresh reports and issues                                                  */
 /* -------------------------------------------------------------------------- */
 
 export type RefreshTrigger = 'startup' | 'schedule' | 'manual';
 export type RefreshOutcome = 'updated' | 'up-to-date' | 'attention' | 'failed';
 
-export type ReceiptChangeKind =
+export type RefreshChangeKind =
   | 'updated'
   | 'removed'
   | 'kept'
@@ -344,28 +425,25 @@ export type ReceiptChangeKind =
   | 'new-upstream'
   | 'no-change';
 
-export interface ReceiptChange {
-  kind: ReceiptChangeKind;
+export interface RefreshChange {
+  kind: RefreshChangeKind;
   skillName?: string;
   detail: string;
 }
 
-export interface RefreshReceipt {
-  id: string;
+/** One-off summary of a single source refresh; never persisted. */
+export interface RefreshReport {
   sourceId: string;
   sourceLabel: string;
-  trigger: RefreshTrigger;
   outcome: RefreshOutcome;
   title: string;
   summary: string;
-  startedAt: string;
-  finishedAt: string;
-  changes: ReceiptChange[];
+  changes: RefreshChange[];
 }
 
 export interface RefreshResult {
   snapshot: Snapshot;
-  receipts: RefreshReceipt[];
+  reports: RefreshReport[];
 }
 
 export type IssueKind =
@@ -375,7 +453,8 @@ export type IssueKind =
   | 'source-failed'
   | 'upstream-removed'
   | 'activation-broken'
-  | 'activation-blocked';
+  | 'activation-blocked'
+  | 'workspace-adoption';
 
 export type IssueSeverity = 'warning' | 'error' | 'info';
 
@@ -385,7 +464,9 @@ export type IssueActionId =
   | 'retry-refresh'
   | 'acknowledge'
   | 'retry-activation'
-  | 'forget-activation';
+  | 'forget-activation'
+  | 'restore-to-workspace'
+  | 'keep-in-global';
 
 export interface IssueAction {
   id: IssueActionId;
@@ -393,7 +474,7 @@ export interface IssueAction {
   tone: 'primary' | 'danger' | 'quiet';
 }
 
-export interface InboxIssue {
+export interface Issue {
   id: string;
   key: string;
   kind: IssueKind;
@@ -436,11 +517,6 @@ export interface ScanDiagnostic {
   message: string;
 }
 
-export interface InboxView {
-  issues: InboxIssue[];
-  receipts: RefreshReceipt[];
-}
-
 export interface Snapshot {
   revision: number;
   scannedAt: string;
@@ -452,7 +528,7 @@ export interface Snapshot {
   sources: SourceView[];
   settings: SettingsView;
   localDirs: LocalDirView[];
-  inbox: InboxView;
+  issues: Issue[];
   diagnostics: ScanDiagnostic[];
   lastRefreshAt?: string;
 }
@@ -541,7 +617,9 @@ export type OpenPathRequest =
   | { kind: 'default-local' }
   | { kind: 'local-dir'; path: string }
   | { kind: 'skill'; skillId: string }
-  | { kind: 'workspace'; workspaceId: string };
+  | { kind: 'workspace'; workspaceId: string }
+  /** Reveal a known skill conflict path (occupying copy, duplicate, or blocked target). */
+  | { kind: 'conflict'; skillId: string; path: string };
 
 export interface PickDirectoryRequest {
   title?: string;
@@ -561,6 +639,9 @@ export const IPC_CHANNELS = {
   previewSource: 'skillshelf:preview-source',
   installSource: 'skillshelf:install-source',
   removeSource: 'skillshelf:remove-source',
+  installSourceSkills: 'skillshelf:install-source-skills',
+  batchSetActivation: 'skillshelf:batch-set-activation',
+  batchRemoveSkills: 'skillshelf:batch-remove-skills',
   setActivation: 'skillshelf:set-activation',
   undo: 'skillshelf:undo',
   resolveIssue: 'skillshelf:resolve-issue',
@@ -588,7 +669,10 @@ export interface SkillshelfApi {
   previewSource(input: SourcePreviewRequest): Promise<IpcResult<SourcePreview>>;
   installSource(input: InstallSourceRequest): Promise<IpcResult<InstallSourceResult>>;
   removeSource(input: RemoveSourceRequest): Promise<IpcResult<MutationResult>>;
+  installSourceSkills(input: InstallSourceSkillsRequest): Promise<IpcResult<InstallSourceResult>>;
   setActivation(input: ActivationRequest): Promise<IpcResult<ActivationResult>>;
+  batchSetActivation(input: BatchActivationRequest): Promise<IpcResult<BatchActivationResult>>;
+  batchRemoveSkills(input: BatchRemoveSkillsRequest): Promise<IpcResult<BatchRemoveSkillsResult>>;
   undo(input: UndoRequest): Promise<IpcResult<ActivationResult>>;
   resolveIssue(input: ResolveIssueRequest): Promise<IpcResult<MutationResult>>;
   addWorkspace(input: AddWorkspaceRequest): Promise<IpcResult<AddWorkspaceResult>>;
@@ -607,7 +691,8 @@ export interface SkillshelfApi {
   onSnapshot(callback: (snapshot: Snapshot) => void): () => void;
 }
 
-export const DEFAULT_REFRESH_INTERVAL_MINUTES = 30;
+/** 0 disables automatic remote refresh; manual refresh stays available. */
+export const DEFAULT_REFRESH_INTERVAL_MINUTES = 0;
 export const MIN_REFRESH_INTERVAL_MINUTES = 5;
 export const MAX_REFRESH_INTERVAL_MINUTES = 1440;
 export const APP_DISPLAY_NAME = 'SkillShelf';

@@ -6,7 +6,6 @@ import {
   FolderGit2,
   FolderOpen,
   Globe,
-  Inbox,
   LibraryBig,
   Plus,
   RefreshCw,
@@ -17,8 +16,8 @@ import { toast } from 'sonner';
 import type { Workspace } from '@shared/contracts';
 import { api, errorMessage } from '../lib/api';
 import { cn } from '../lib/cn';
-import { openIssues } from '../lib/derive';
 import { formatExact, formatRefreshInterval, formatRelative } from '../lib/format';
+import { ownedSkillsForScope } from '../lib/derive';
 import { useRuntime, type View } from '../hooks/useRuntime';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Spinner } from './ui';
@@ -31,7 +30,6 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { view: 'inventory', label: '库存', icon: LibraryBig },
-  { view: 'inbox', label: '刷新收件箱', icon: Inbox },
   { view: 'sources', label: '来源', icon: FolderGit2 },
   { view: 'settings', label: '设置', icon: Settings },
 ];
@@ -54,9 +52,11 @@ export function Sidebar() {
   const [removing, setRemoving] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
 
-  const issueCount = openIssues(snapshot).length;
   const lastRefreshAt = snapshot.lastRefreshAt;
   const interval = snapshot.settings.refreshIntervalMinutes;
+  const globalCount = ownedSkillsForScope(snapshot, 'global').length;
+  const currentScopeCount = ownedSkillsForScope(snapshot, scopeKey).length;
+  const autoRefreshEnabled = interval > 0;
 
   const beginRemove = (workspace: Workspace): void => {
     setRemoveError(null);
@@ -100,11 +100,15 @@ export function Sidebar() {
                   <Globe size={15} strokeWidth={1.8} />
                 </span>
                 <span className="scope-item__name">全局</span>
+                <span className="scope-item__count" aria-label={`${globalCount} 个全局技能`}>
+                  {globalCount}
+                </span>
                 {scopeKey === 'global' ? <span className="scope-item__marker" aria-hidden="true" /> : null}
               </button>
             </li>
             {snapshot.workspaces.map((workspace) => {
               const active = scopeKey === workspace.id;
+              const workspaceCount = ownedSkillsForScope(snapshot, workspace.id).length;
               return (
                 <li key={workspace.id} className={cn('scope-row', active && 'is-active')}>
                   <button
@@ -118,6 +122,9 @@ export function Sidebar() {
                       <Folder size={15} strokeWidth={1.8} />
                     </span>
                     <span className="scope-item__name">{workspace.name}</span>
+                    <span className="scope-item__count" aria-label={`${workspaceCount} 个工作区技能`}>
+                      {workspaceCount}
+                    </span>
                     {active ? <span className="scope-item__marker" aria-hidden="true" /> : null}
                   </button>
                   <DropdownMenu.Root>
@@ -182,13 +189,8 @@ export function Sidebar() {
                     </span>
                     <span className="nav-item__label">{item.label}</span>
                     {item.view === 'inventory' ? (
-                      <span className="nav-item__count" aria-label={`${snapshot.skills.length} 个技能`}>
-                        {snapshot.skills.length}
-                      </span>
-                    ) : null}
-                    {item.view === 'inbox' && issueCount > 0 ? (
-                      <span className="nav-item__badge" aria-label={`${issueCount} 项需要处理`}>
-                        {issueCount}
+                      <span className="nav-item__count" aria-label={`${currentScopeCount} 个技能`}>
+                        {currentScopeCount}
                       </span>
                     ) : null}
                     {item.view === 'sources' && snapshot.sources.length > 0 ? (
@@ -209,7 +211,9 @@ export function Sidebar() {
         <div className="refresh-status" aria-live="polite">
           <span className="refresh-status__dot" data-busy={refreshingAll || undefined} aria-hidden="true" />
           <div className="refresh-status__text">
-            <p className="refresh-status__title">{refreshingAll ? '正在刷新来源…' : '后台安静刷新'}</p>
+            <p className="refresh-status__title">
+              {refreshingAll ? '正在刷新来源…' : autoRefreshEnabled ? '后台自动刷新' : '自动刷新已关闭'}
+            </p>
             <p className="refresh-status__meta">
               {lastRefreshAt ? (
                 <time dateTime={lastRefreshAt} title={formatExact(lastRefreshAt)}>
@@ -218,8 +222,12 @@ export function Sidebar() {
               ) : (
                 <span>尚未刷新</span>
               )}
-              <span aria-hidden="true"> · </span>
-              <span>{formatRefreshInterval(interval)}</span>
+              {autoRefreshEnabled ? (
+                <>
+                  <span aria-hidden="true"> · </span>
+                  <span>{formatRefreshInterval(interval)}</span>
+                </>
+              ) : null}
             </p>
           </div>
           <button
@@ -250,8 +258,8 @@ export function Sidebar() {
         onConfirm={() => void handleRemoveWorkspace()}
         description={
           <>
-            只会移除本应用为这个工作区创建的<strong>工作区级投影与激活记录</strong>，并取消注册。
-            <strong>不会删除技能本体，也不会触碰未纳管文件。</strong>其他工作区与全局作用域不受影响。
+            会移除本应用为这个工作区创建的<strong>工作区级投影与激活记录</strong>，并取消注册。
+            <strong>项目里的技能目录与文件原样保留在原处</strong>，全局书库不受影响；其他工作区与全局作用域保持原样。
           </>
         }
       >

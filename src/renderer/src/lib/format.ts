@@ -54,7 +54,7 @@ export function formatExact(value?: string | null): string {
 }
 
 export function formatRefreshInterval(minutes: number): string {
-  if (!Number.isFinite(minutes) || minutes <= 0) return '未设置';
+  if (!Number.isFinite(minutes) || minutes <= 0) return '自动刷新已关闭';
   if (minutes < 60) return `每 ${minutes} 分钟`;
   if (minutes % 60 === 0) return `每 ${minutes / 60} 小时`;
   return `每 ${minutes} 分钟`;

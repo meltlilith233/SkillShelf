@@ -37,7 +37,7 @@ export async function createE2EEnvironment(remoteMap: Record<string, string> = {
   const home = path.join(root, 'home');
   const data = path.join(root, 'data');
   const userData = path.join(root, 'user-data');
-  const skillsDir = path.join(home, 'Skills');
+  const skillsDir = path.join(home, '.agents', 'skills');
   await ensureDir(home);
   await ensureDir(skillsDir);
   await ensureDir(userData);
@@ -62,6 +62,8 @@ export async function launchApp(environment: E2EEnvironment): Promise<E2ESession
   // CI Linux runners often cannot create Chromium's setuid sandbox; opt out only
   // when the harness asks for it so local/Windows runs keep the sandbox enabled.
   if (process.env.SKILLSHELF_E2E_NO_SANDBOX === '1') launchArgs.push('--no-sandbox');
+  // Headless / virtualised Windows runners may lack a usable GPU process.
+  if (process.env.SKILLSHELF_E2E_DISABLE_GPU === '1') launchArgs.push('--disable-gpu');
   const app = await electron.launch({
     executablePath: electronExecutable,
     args: launchArgs,
@@ -107,7 +109,7 @@ export async function waitForInventory(page: Page, count?: number): Promise<void
   await page.waitForSelector('.app-shell');
   if (count !== undefined) {
     await page.waitForFunction(
-      (expected) => document.querySelectorAll('.skill-list .skill-row, .skill-list > li').length === expected,
+      (expected) => document.querySelectorAll('.skill-list .skill-row').length === expected,
       count,
       { timeout: 15_000 },
     );

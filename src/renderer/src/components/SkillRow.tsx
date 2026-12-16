@@ -1,3 +1,4 @@
+import * as Checkbox from '@radix-ui/react-checkbox';
 import { BookOpen, Check, GitBranch, GitCommitHorizontal, TriangleAlert } from 'lucide-react';
 import type { CSSProperties, RefCallback } from 'react';
 import type { AgentView, ScopeKey, SkillView, Snapshot } from '@shared/contracts';
@@ -18,6 +19,9 @@ interface SkillRowProps {
   onOpen: () => void;
   onBookmark: (agent: AgentView, state: BookmarkState) => void;
   activationKeyFor: (skillId: string, agentId: string, scopeKey: ScopeKey) => string;
+  /** Batch selection checkbox rendered before the main button. */
+  selectedForBatch?: boolean;
+  onToggleSelect?: () => void;
   /** Set only on rows rendered by the virtualized large-shelf list. */
   rowRef?: RefCallback<HTMLLIElement>;
   virtualIndex?: number;
@@ -25,6 +29,11 @@ interface SkillRowProps {
 }
 
 const originLabel = { remote: '远端', local: '本地' } as const;
+
+function tagLabel(skill: SkillView): string {
+  if (skill.ownerScope !== 'global') return '工作区';
+  return originLabel[skill.origin];
+}
 
 /**
  * One object-centred row: the main area is a real button that opens the
@@ -43,6 +52,8 @@ export function SkillRow({
   onOpen,
   onBookmark,
   activationKeyFor,
+  selectedForBatch = false,
+  onToggleSelect,
   rowRef,
   virtualIndex,
   style,
@@ -52,7 +63,7 @@ export function SkillRow({
   const extraReason = summary.attentionReasons[0];
   if (extraReason) {
     warningFlags.push(
-      summary.attentionReasons.length > 1 ? `${extraReason} 等 ${summary.attentionReasons.length} 项` : extraReason,
+      summary.attentionReasons.length > 1 ? `${extraReason}（共 ${summary.attentionReasons.length} 项）` : extraReason,
     );
   }
   const quietFlag = skill.status === 'local-retained' ? skillStatusLabel(skill) : null;
@@ -63,8 +74,20 @@ export function SkillRow({
       ref={rowRef}
       style={style}
       data-index={virtualIndex}
-      className={cn('skill-row', selected && 'is-selected')}
+      className={cn('skill-row', selected && 'is-selected', selectedForBatch && 'is-batch-selected')}
     >
+      {onToggleSelect ? (
+        <Checkbox.Root
+          className="checkbox skill-row__check"
+          aria-label={`选择「${skill.name}」`}
+          checked={selectedForBatch}
+          onCheckedChange={() => onToggleSelect()}
+        >
+          <Checkbox.Indicator className="checkbox__indicator">
+            <Check size={12} strokeWidth={2.8} aria-hidden="true" />
+          </Checkbox.Indicator>
+        </Checkbox.Root>
+      ) : null}
       <button
         type="button"
         className="skill-row__main"
@@ -75,7 +98,14 @@ export function SkillRow({
       >
         <span className="skill-row__headline">
           <span className="skill-row__name">{skill.name}</span>
-          <span className={cn('origin-tag', `origin-tag--${skill.origin}`)}>{originLabel[skill.origin]}</span>
+          <span
+            className={cn(
+              'origin-tag',
+              skill.ownerScope !== 'global' ? 'origin-tag--workspace' : `origin-tag--${skill.origin}`,
+            )}
+          >
+            {tagLabel(skill)}
+          </span>
         </span>
         <span className={cn('skill-row__desc', !skill.description && 'is-empty')}>
           {skill.description?.trim() || '未填写描述。'}
@@ -94,6 +124,17 @@ export function SkillRow({
                 <GitCommitHorizontal size={12} strokeWidth={1.8} aria-hidden="true" />
                 <code>{skill.remote.commitShort}</code>
               </span>
+            </>
+          ) : skill.ownerScope !== 'global' ? (
+            <>
+              <span className="skill-row__meta-item">
+                <BookOpen size={12} strokeWidth={1.8} aria-hidden="true" />
+                项目目录
+              </span>
+              <span className="meta-dot" aria-hidden="true">
+                ·
+              </span>
+              <span className="skill-row__meta-item">原位只读，不改写</span>
             </>
           ) : (
             <>

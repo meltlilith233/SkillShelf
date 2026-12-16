@@ -6,7 +6,6 @@ import {
   Clock,
   GitBranch,
   GitCommitHorizontal,
-  Info,
   Plus,
   RefreshCw,
   Trash2,
@@ -20,11 +19,12 @@ import {
   sourceInstalledSkills,
   sourceLocalChangeSkills,
 } from '../lib/derive';
-import { formatExact, formatRelative } from '../lib/format';
+import { formatExact, formatRefreshInterval, formatRelative } from '../lib/format';
 import { SOURCE_STATUS_LABELS } from '../lib/labels';
-import { receiptRefreshToast, showToneToast } from '../lib/toast';
+import { reportRefreshToast, showToneToast } from '../lib/toast';
 import { useRuntime } from '../hooks/useRuntime';
 import { ConfirmDialog } from './ConfirmDialog';
+import { SourceCatalogBrowser } from './SourceCatalogBrowser';
 import { SourcesEmptyArt } from './EmptyArt';
 import { Spinner } from './ui';
 
@@ -55,8 +55,8 @@ export function Sources() {
     try {
       const result = await api.refreshSource(source.id);
       adopt(result.snapshot);
-      const receipt = result.receipts.find((item) => item.sourceId === source.id) ?? result.receipts[0];
-      const summary = receiptRefreshToast(receipt, source.label);
+      const report = result.reports.find((item) => item.sourceId === source.id) ?? result.reports[0];
+      const summary = reportRefreshToast(report, source.label);
       showToneToast(summary.tone, summary.title, summary.description);
     } catch (error) {
       toast.error(`「${source.label}」刷新失败`, { description: describeSourceError(error) });
@@ -116,7 +116,7 @@ export function Sources() {
             维护契约
           </p>
           <h1 className="display-title">远端来源</h1>
-          <p className="page-lede">安装一次，持续保持最新；只更新本体，所有激活自动生效。</p>
+          <p className="page-lede">来源保管完整仓库，书架只放你挑出来的副本；刷新只更新副本，所有激活自动生效。</p>
         </div>
         <div className="page-head__actions">
           <button type="button" className="btn btn--primary" onClick={openAddSource}>
@@ -133,7 +133,7 @@ export function Sources() {
             还没有远端来源
           </h2>
           <p className="empty-state__text">
-            接入一个 GitHub 仓库，把技能纳入维护契约：上游有新提交时，后台只更新本体，所有激活自动生效。
+            接入一个 GitHub 仓库，把技能纳入维护契约：上游有新提交时，刷新只更新本体，所有激活自动生效。
           </p>
           <div className="empty-state__actions">
             <button type="button" className="btn btn--primary" onClick={openAddSource}>
@@ -145,7 +145,7 @@ export function Sources() {
             </button>
           </div>
           <p className="empty-state__hint">
-            本地自写技能不需要来源，会自动出现在库存里。上游新增的技能不会自动安装，只会在来源卡片上提示。
+            本地自写技能不需要来源，会自动出现在库存里。上游新增的技能不会自动收录，可在来源的仓库目录里随时补装。
           </p>
         </section>
       ) : (
@@ -235,14 +235,7 @@ export function Sources() {
                         </div>
                       </dl>
 
-                      {source.uninstalledUpstreamCount > 0 ? (
-                        <p className="source-note">
-                          <Info size={13} strokeWidth={1.8} aria-hidden="true" />
-                          <span>
-                            上游另有 {source.uninstalledUpstreamCount} 个技能未安装；SkillShelf 不会自动安装它们。
-                          </span>
-                        </p>
-                      ) : null}
+                      <SourceCatalogBrowser source={source} />
 
                       {source.lastError ? (
                         <p className="source-error" role="note">
@@ -287,7 +280,9 @@ export function Sources() {
             })}
           </ul>
           <p className="view-foot-note">
-            刷新由后台按 {((snapshot.settings.refreshIntervalMinutes ?? 30))} 分钟的间隔安静进行；退出应用后停止，下次启动补做。
+            {snapshot.settings.refreshIntervalMinutes > 0
+              ? `自动刷新已开启：${formatRefreshInterval(snapshot.settings.refreshIntervalMinutes)}检查一次；退出应用后停止，下次启动补做。`
+              : '自动刷新已关闭；来源只会在你点击“立即刷新”或“立即刷新全部来源”时检查。'}
             {refreshingAll ? ' 正在刷新全部来源…' : ''}
           </p>
         </>
@@ -342,7 +337,7 @@ export function Sources() {
         ) : null}
         {confirm?.force && confirm.reason === 'initial' ? (
           <p className="confirm__context">
-            如果更想保留这些改动，请先取消，在收件箱里选择“保留本地”或“采用上游”。
+            如果更想保留这些改动，请先取消，在该技能的检查器里选择“保留本地”或“采用上游”。
           </p>
         ) : null}
       </ConfirmDialog>

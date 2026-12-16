@@ -70,7 +70,7 @@ export function AddWorkspaceDialog({ open, onOpenChange }: AddWorkspaceDialogPro
       if (runtime.selectedSkillId) runtime.closeInspector();
       runtime.setScope(result.workspaceId);
       toast.success(result.message || '已添加工作区', {
-        description: '已切到新的工作区作用域。这里的启用只对当前项目生效。',
+        description: '已切到该工作区的书架；项目里的技能目录保持原样，只在这里显示和管理。',
       });
     } catch (submitError) {
       setError(errorMessage(submitError));
@@ -87,7 +87,7 @@ export function AddWorkspaceDialog({ open, onOpenChange }: AddWorkspaceDialogPro
       onOpenChange={onOpenChange}
       kicker="作用域"
       title="添加工作区"
-      description="把一个项目目录注册为工作区，只为它单独启用技能。只注册项目，不改动项目里的任何内容。"
+      description="把一个项目目录注册为工作区。只读取项目里的 Agent 技能目录并为其单独启用，不改动项目里的任何文件。"
       size="md"
       blockClose={submitting}
       initialFocusRef={pathInputRef}
@@ -120,7 +120,7 @@ export function AddWorkspaceDialog({ open, onOpenChange }: AddWorkspaceDialogPro
             </button>
           </div>
           <p id="workspace-path-hint" className="field__hint">
-            工作区启用只会写入该项目下对应 Agent 的项目目录，并记录在本应用里；不会移动或改写技能本体，也不会触碰未纳管文件。
+            项目里的技能会原位显示在这个工作区的书架中，不会移入全局书库，也不会被复制或改写；只有你点击启用时才会在对应的项目 Agent 目录里添加链接。
           </p>
         </div>
 

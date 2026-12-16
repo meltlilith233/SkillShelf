@@ -1,6 +1,7 @@
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import type { Snapshot } from '../shared/contracts';
 
 export const IS_WINDOWS = process.platform === 'win32';
 
@@ -40,6 +41,16 @@ export function assertSafeName(name: string): string {
     throw new Error('技能名称必须是小写字母、数字与连字符组成的 kebab-case，且不超过 64 个字符。');
   }
   return name;
+}
+
+/** Default application data directory: `~/.skillshelf/data`. */
+export function defaultDataDir(homeDir: string): string {
+  return path.join(homeDir, '.skillshelf', 'data');
+}
+
+/** Default local discovery directory: `~/.agents/skills`. */
+export function defaultLocalDiscoveryDir(homeDir: string): string {
+  return path.join(homeDir, '.agents', 'skills');
 }
 
 /** Expand a leading `~` or `~/...` using the provided home directory. */
@@ -123,8 +134,33 @@ export function localSkillId(homePath: string): string {
   return `local_${sha1Hex(pathKey(homePath)).slice(0, 16)}`;
 }
 
+/** Stable runtime id for a skill owned by one workspace at a specific path. */
+export function workspaceSkillId(scopeKey: string, homePath: string): string {
+  return `wskill_${sha1Hex(`${scopeKey}\u0000${pathKey(homePath)}`).slice(0, 16)}`;
+}
+
 export function shortCommit(commit: string): string {
   return commit.slice(0, 7);
+}
+
+/** Human-readable, filesystem-safe path segment (lowercase, no hashes). */
+export function readableSegment(input: string, fallback = 'item'): string {
+  const cleaned = input
+    .normalize('NFKC')
+    .trim()
+    .replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^[.-]+|[.-]+$/g, '')
+    .toLowerCase();
+  if (!cleaned) return fallback;
+  if (WINDOWS_RESERVED_NAME.test(cleaned)) return `${fallback}-${cleaned}`;
+  return cleaned;
+}
+
+/** Readable mirror/library directory slug for a repository, e.g. `mattpocock--skills`. */
+export function repoSlug(owner: string, repo: string): string {
+  return `${readableSegment(owner, 'owner')}--${readableSegment(repo, 'repo')}`;
 }
 
 export function assertAbsolutePath(input: string, label: string): string {
@@ -145,4 +181,29 @@ export function toPosixRelative(root: string, target: string): string {
 
 export function windowsPathDepth(input: string): number {
   return input.split('/').length;
+}
+
+/**
+ * Resolve a conflict path only when it belongs to the given skill's real
+ * inventory: its Home, duplicates, effective presences, or activation targets.
+ * Used by the shell bridge before revealing a folder in the file manager.
+ */
+export function resolveKnownSkillPath(snapshot: Snapshot, skillId: string, candidate: string): string | undefined {
+  if (!candidate || !path.isAbsolute(candidate)) return undefined;
+  const skill = snapshot.skills.find((item) => item.id === skillId);
+  if (!skill) return undefined;
+  const known: string[] = [skill.homePath, ...skill.duplicates.map((item) => item.path)];
+  const cells = snapshot.effective[skillId] ?? {};
+  for (const scopes of Object.values(cells)) {
+    for (const cell of Object.values(scopes)) {
+      if (cell.winner?.path) known.push(cell.winner.path);
+      if (cell.shadowedBy?.path) known.push(cell.shadowedBy.path);
+      for (const presence of cell.presences) known.push(presence.path);
+    }
+  }
+  for (const activation of snapshot.activations) {
+    if (activation.skillId !== skillId) continue;
+    for (const target of activation.targets) known.push(target.path);
+  }
+  return known.find((item) => samePath(item, candidate));
 }

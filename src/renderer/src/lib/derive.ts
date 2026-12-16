@@ -3,11 +3,11 @@ import type {
   ActivationView,
   AgentView,
   EffectiveCell,
-  InboxIssue,
+  EffectivePresence,
+  Issue,
   IssueAction,
   IssueActionId,
   IssueSeverity,
-  RefreshReceipt,
   ScopeKey,
   SkillView,
   Snapshot,
@@ -17,7 +17,6 @@ import type {
 import {
   ATTENTION_SKILL_STATUSES,
   ISSUE_ACTION_FALLBACK,
-  SEVERITY_GROUP_LABELS,
   SKILL_STATUS_FALLBACK,
 } from './labels';
 
@@ -28,7 +27,7 @@ export function activationKey(skillId: string, agentId: string, scopeKey: ScopeK
   return `${skillId}::${agentId}::${scopeKey}`;
 }
 
-/** Stable key for an in-flight inbox issue action. */
+/** Stable key for an in-flight issue action. */
 export function issueActionKey(issueId: string, action: IssueActionId): string {
   return `${issueId}::${action}`;
 }
@@ -80,6 +79,40 @@ export function scopesOf(snapshot: Pick<Snapshot, 'workspaces'>): ScopeOption[] 
   ];
 }
 
+/** Skills that belong to the global shelf. */
+export function isGlobalOwnedSkill(skill: SkillView): boolean {
+  return skill.ownerScope === GLOBAL_SCOPE;
+}
+
+/** Primary shelf contents for a scope: global shelf skills, or skills owned by that workspace. */
+export function ownedSkillsForScope(snapshot: Snapshot, scopeKey: ScopeKey): SkillView[] {
+  return snapshot.skills.filter((skill) => skill.ownerScope === scopeKey);
+}
+
+/** Global-shelf skills explicitly enabled for one workspace (borrowed into the project). */
+export function borrowedGlobalSkillsForWorkspace(snapshot: Snapshot, workspaceId: ScopeKey): SkillView[] {
+  const ids = new Set(
+    snapshot.activations.filter((relation) => relation.scopeKey === workspaceId).map((relation) => relation.skillId),
+  );
+  return snapshot.skills.filter(
+    (skill) => skill.ownerScope === GLOBAL_SCOPE && ids.has(skill.id),
+  );
+}
+
+/** Global-shelf skills enabled in the global scope; they apply to every workspace. */
+export function globallyEnabledSkills(snapshot: Snapshot): SkillView[] {
+  const ids = new Set(
+    snapshot.activations
+      .filter(
+        (relation) =>
+          relation.scopeKey === GLOBAL_SCOPE &&
+          (relation.status === 'active' || relation.status === 'partial'),
+      )
+      .map((relation) => relation.skillId),
+  );
+  return snapshot.skills.filter((skill) => skill.ownerScope === GLOBAL_SCOPE && ids.has(skill.id));
+}
+
 /* -------------------------------------------------------------------------- */
 /* Effective state & activation relations                                     */
 /* -------------------------------------------------------------------------- */
@@ -123,6 +156,7 @@ export function describeEffective(eff: EffectiveCell | undefined): string {
       if (eff.via === 'global') return '由全局激活提供，已验证可见。';
       if (eff.via === 'workspace') return '由工作区激活提供，已验证可见。';
       if (eff.via === 'native') return 'Agent 目录中原已可见。';
+      if (eff.via === 'agent-copy') return 'Agent 直接读取项目里的同名副本，可直接使用。';
       return '已验证可见。';
     case 'shadowed': {
       const by = eff.shadowedBy;
@@ -131,9 +165,9 @@ export function describeEffective(eff: EffectiveCell | undefined): string {
         return note;
       }
       if (by) {
-        return `被更高优先级的同名目录覆盖：${by.displayPath}${by.occupantName ? `（占用者：${by.occupantName}）` : ''}。`;
+        return `已有另一份同名技能会优先生效：${by.displayPath}${by.occupantName ? `（${by.occupantName}）` : ''}。`;
       }
-      return '被更高优先级的同名目录覆盖。';
+      return '已有另一份同名技能会优先生效。';
     }
     case 'blocked': {
       if (note) {
@@ -142,9 +176,9 @@ export function describeEffective(eff: EffectiveCell | undefined): string {
         return note;
       }
       if (eff.winner) {
-        return `目标位置被占用：${eff.winner.displayPath}${eff.winner.occupantName ? `（占用者：${eff.winner.occupantName}）` : ''}。`;
+        return `同名位置已被占用：${eff.winner.displayPath}${eff.winner.occupantName ? `（${eff.winner.occupantName}）` : ''}。`;
       }
-      return '目标位置被占用，投影无法就位。';
+      return '同名位置已被占用，无法启用。';
     }
     case 'inconsistent':
       return note || '实际目录与激活记录不一致。';
@@ -159,13 +193,13 @@ export function describeEffective(eff: EffectiveCell | undefined): string {
 function shortEffectiveProblem(eff: EffectiveCell | undefined): string {
   switch (eff?.status) {
     case 'shadowed':
-      return '被更高优先级的同名目录遮蔽';
+      return '同名技能会先被读取';
     case 'blocked':
-      return '目标位置被占用';
+      return '启用位置被占用';
     case 'inconsistent':
-      return '实际目录与记录不一致';
+      return '启用链接缺失或被替换';
     case 'not-visible':
-      return '投影没有出现在 Agent 目录中';
+      return 'Agent 目录里还没有启用链接';
     default:
       return '未按预期生效';
   }
@@ -305,9 +339,10 @@ export type MatrixVisual =
   | 'inherited-warning'
   | 'native'
   | 'blocked'
-  | 'off';
+  | 'off'
+  | 'unavailable';
 
-export type MatrixClick = 'enable' | 'disable' | 'jump-global' | 'focus-attention' | 'native-info';
+export type MatrixClick = 'enable' | 'disable' | 'jump-global' | 'focus-attention' | 'native-info' | 'unavailable';
 
 export interface MatrixCellState {
   visual: MatrixVisual;
@@ -334,6 +369,15 @@ export function getMatrixCellState(
   scopeKey: ScopeKey,
 ): MatrixCellState {
   const label = scopeLabel(snapshot, scopeKey);
+  const skill = snapshot.skills.find((item) => item.id === skillId);
+  if (skill && skill.ownerScope !== GLOBAL_SCOPE && scopeKey !== skill.ownerScope) {
+    return {
+      visual: 'unavailable',
+      click: 'unavailable',
+      ariaLabel: `${agent.name} · ${label}：工作区技能只在其所属工作区生效`,
+      tooltip: '这是所属工作区的技能，不能在其他作用域启用。',
+    };
+  }
   const rel = relationFor(snapshot, skillId, agent.id, scopeKey);
   const eff = getEffective(snapshot, skillId, agent.id, scopeKey);
   const ok = effectiveOk(eff);
@@ -450,6 +494,16 @@ export function getMatrixCellState(
 
   if (eff && eff.visible) {
     const path = eff.winner?.displayPath ?? eff.shadowedBy?.displayPath;
+    if (eff.via === 'agent-copy') {
+      return {
+        visual: 'native',
+        click: 'native-info',
+        effective: eff,
+        via: 'own',
+        ariaLabel: `${agent.name} · ${label}：读取项目自带副本，可直接使用。查看说明`,
+        tooltip: `${describeEffective(eff)} 点击查看说明。`,
+      };
+    }
     return {
       visual: 'native',
       click: 'native-info',
@@ -483,12 +537,57 @@ export function getMatrixCellState(
 /* Attention list (inspector)                                                 */
 /* -------------------------------------------------------------------------- */
 
-export type AttentionActionId = 'retry' | 'remove' | 'goto-global' | 'go-issue';
+export type AttentionActionId =
+  | 'retry'
+  | 'remove'
+  | 'goto-global'
+  | 'open-conflict'
+  | 'open-copy'
+  | 'recheck';
 
 export interface AttentionAction {
   id: AttentionActionId;
   label: string;
-  issueId?: string;
+  tone: 'primary' | 'secondary' | 'quiet';
+  /** Absolute path to reveal for open-conflict. */
+  path?: string;
+}
+
+function folderName(input: string): string {
+  const parts = input.split(/[\\/]+/).filter(Boolean);
+  return parts[parts.length - 1] ?? input;
+}
+
+function conflictPresence(eff: EffectiveCell | undefined): EffectivePresence | undefined {
+  if (!eff) return undefined;
+  if (eff.shadowedBy?.path) return eff.shadowedBy;
+  if (eff.status === 'blocked' || eff.status === 'inconsistent') {
+    return eff.presences.find((presence) => presence.kind === 'blocker' || presence.kind === 'broken-link');
+  }
+  return undefined;
+}
+
+function openConflictAction(eff: EffectiveCell | undefined): AttentionAction | null {
+  const conflict = conflictPresence(eff);
+  if (!conflict?.path) return null;
+  return {
+    id: 'open-conflict',
+    label: `打开要移走的 ${folderName(conflict.path)} 文件夹`,
+    tone: 'primary',
+    path: conflict.path,
+  };
+}
+
+function openCopyAction(skillName: string): AttentionAction {
+  return {
+    id: 'open-copy',
+    label: `打开 SkillShelf 里的 ${skillName} 文件夹`,
+    tone: 'secondary',
+  };
+}
+
+function recheckAction(): AttentionAction {
+  return { id: 'recheck', label: '重新检查', tone: 'quiet' };
 }
 
 export interface AttentionItem {
@@ -505,57 +604,53 @@ export interface AttentionItem {
   scopeKey: ScopeKey;
 }
 
-function findIssueForContext(
-  snapshot: Snapshot,
-  skill: SkillView | undefined,
-  agentId: string,
-  scopeKey: ScopeKey,
-): InboxIssue | null {
-  if (!skill) return null;
-  const open = snapshot.inbox.issues.filter((issue) => issue.status === 'open');
-  const relevant = open.filter(
-    (issue) =>
-      issue.skillId === skill.id ||
-      (!issue.skillId && Boolean(issue.skillName) && issue.skillName === skill.name),
-  );
-  const exact = relevant.find(
-    (issue) => (issue.agentId === agentId || !issue.agentId) && (issue.scopeKey === scopeKey || !issue.scopeKey),
-  );
-  if (exact) return exact;
-  return relevant.find((issue) => issue.kind === 'activation-broken' || issue.kind === 'activation-blocked') ?? null;
-}
-
 /**
  * Everything about one skill that deserves a decision, derived from recorded
- * relations and effective cells. Never invents an issue action: an open inbox
- * issue is linked only when one actually matches.
+ * relations and effective cells. Actions stay inside the inspector.
  */
 export function collectAttentions(snapshot: Snapshot, skillId: string): AttentionItem[] {
-  const skill = snapshot.skills.find((item) => item.id === skillId);
   const agents = targetableAgents(snapshot);
   const workspaceIds = snapshot.workspaces.map((workspace) => workspace.id);
+  const skillName = snapshot.skills.find((skill) => skill.id === skillId)?.name ?? '技能';
   const items: AttentionItem[] = [];
 
   const push = (item: AttentionItem): void => {
     items.push(item);
   };
 
-  const relActions = (
-    agent: AgentView,
-    scopeKey: ScopeKey,
-  ): AttentionAction[] => {
-    const issue = findIssueForContext(snapshot, skill, agent.id, scopeKey);
-    const actions: AttentionAction[] = [
-      { id: 'retry', label: '重试投影' },
-      { id: 'remove', label: '移除记录' },
-    ];
-    if (issue) actions.push({ id: 'go-issue', label: '去处理', issueId: issue.id });
+  const openCopy = (): AttentionAction => openCopyAction(skillName);
+
+  const relActions = (eff: EffectiveCell | undefined): AttentionAction[] => {
+    const conflict = openConflictAction(eff);
+    const actions: AttentionAction[] = [];
+    if (conflict) actions.push(conflict);
+    actions.push({ id: 'retry', label: '重试投影', tone: conflict ? 'secondary' : 'primary' });
+    actions.push({ id: 'remove', label: '移除记录', tone: 'quiet' });
+    if (conflict) actions.push(openCopy());
+    actions.push(recheckAction());
     return actions;
   };
 
-  const issueAction = (agent: AgentView, scopeKey: ScopeKey): AttentionAction[] => {
-    const issue = findIssueForContext(snapshot, skill, agent.id, scopeKey);
-    return issue ? [{ id: 'go-issue', label: '去处理', issueId: issue.id }] : [];
+  const conflictActions = (eff: EffectiveCell | undefined): AttentionAction[] => {
+    const conflict = openConflictAction(eff);
+    const actions: AttentionAction[] = [];
+    if (conflict) actions.push(conflict);
+    actions.push(openCopy());
+    actions.push(recheckAction());
+    return actions;
+  };
+
+  const conflictTitle = (
+    prefix: string,
+    agentName: string,
+    eff: EffectiveCell | undefined,
+  ): string | undefined => {
+    const conflict = conflictPresence(eff);
+    if (!conflict?.path) return undefined;
+    const name = folderName(conflict.path);
+    return eff?.status === 'shadowed'
+      ? `${prefix}：${agentName} 自己的 ${name} 会先被读取`
+      : `${prefix}：${name} 占住了启用位置`;
   };
 
   for (const agent of agents) {
@@ -572,9 +667,11 @@ export function collectAttentions(snapshot: Snapshot, skillId: string): Attentio
           push({
             id,
             tone: rel.status === 'blocked' ? 'warning' : 'danger',
-            title: `${prefix}：${rel.status === 'broken' ? '投影损坏' : '投影被阻塞'}`,
+            title:
+              conflictTitle(prefix, agent.name, eff) ??
+              `${prefix}：${rel.status === 'broken' ? '投影损坏' : '投影被阻塞'}`,
             detail: relationDetail(rel),
-            actions: relActions(agent, scopeKey),
+            actions: relActions(eff),
             relationScopeKey: scopeKey,
             hasRelation: true,
             agentId: agent.id,
@@ -588,7 +685,7 @@ export function collectAttentions(snapshot: Snapshot, skillId: string): Attentio
             tone: 'warning',
             title: `${prefix}：仅部分生效`,
             detail: relationDetail(rel),
-            actions: relActions(agent, scopeKey),
+            actions: relActions(eff),
             relationScopeKey: scopeKey,
             hasRelation: true,
             agentId: agent.id,
@@ -600,9 +697,11 @@ export function collectAttentions(snapshot: Snapshot, skillId: string): Attentio
           push({
             id,
             tone: 'warning',
-            title: `${prefix}：已记录启用，但未按预期生效`,
+            title:
+              conflictTitle(prefix, agent.name, eff) ??
+              `${prefix}：已记录启用，但${shortEffectiveProblem(eff)}`,
             detail: describeEffective(eff),
-            actions: relActions(agent, scopeKey),
+            actions: relActions(eff),
             relationScopeKey: scopeKey,
             hasRelation: true,
             agentId: agent.id,
@@ -620,16 +719,18 @@ export function collectAttentions(snapshot: Snapshot, skillId: string): Attentio
             continue;
           }
           if (!ok) {
-            const actions: AttentionAction[] = [
-              { id: 'retry', label: '重试全局投影' },
-              { id: 'goto-global', label: '前往全局' },
-            ];
-            const issue = findIssueForContext(snapshot, skill, agent.id, GLOBAL_SCOPE);
-            if (issue) actions.push({ id: 'go-issue', label: '去处理', issueId: issue.id });
+            const conflict = openConflictAction(eff);
+            const actions: AttentionAction[] = [];
+            if (conflict) actions.push(conflict);
+            actions.push({ id: 'retry', label: '重试全局投影', tone: conflict ? 'secondary' : 'primary' });
+            actions.push({ id: 'goto-global', label: '前往全局', tone: 'secondary' });
+            if (conflict) actions.push(openCopy());
+            actions.push(recheckAction());
             push({
               id,
               tone: 'warning',
-              title: `${prefix}：全局启用未在此工作区生效`,
+              title:
+                conflictTitle(prefix, agent.name, eff) ?? `${prefix}：全局启用未在此工作区生效`,
               detail: describeEffective(eff),
               actions,
               relationScopeKey: GLOBAL_SCOPE,
@@ -651,9 +752,9 @@ export function collectAttentions(snapshot: Snapshot, skillId: string): Attentio
         push({
           id,
           tone: 'warning',
-          title: `${prefix}：${shortEffectiveProblem(eff)}`,
+          title: conflictTitle(prefix, agent.name, eff) ?? `${prefix}：${shortEffectiveProblem(eff)}`,
           detail: describeEffective(eff),
-          actions: issueAction(agent, scopeKey),
+          actions: conflictActions(eff),
           relationScopeKey: scopeKey,
           hasRelation: false,
           agentId: agent.id,
@@ -697,10 +798,22 @@ export function summarizeSkillScope(
     }
     if (bookmark.kind === 'anomaly') {
       attention = true;
-      attentionReasons.push(`${short} ${bookmark.health === 'blocked' ? '被阻塞' : '投影异常'}`);
+      const effStatus = bookmark.effective?.status;
+      attentionReasons.push(
+        bookmark.health === 'blocked' || effStatus === 'blocked'
+          ? `${short} 启用位置被占用`
+          : `${short} 启用链接失效`,
+      );
     } else if (bookmark.kind === 'blocked') {
       attention = true;
-      attentionReasons.push(`${short} 目标被占用`);
+      const effStatus = bookmark.effective?.status;
+      attentionReasons.push(
+        effStatus === 'shadowed'
+          ? `${short} 的同名技能会先被读取`
+          : effStatus === 'inconsistent'
+            ? `${short} 启用链接缺失或被替换`
+            : `${short} 启用位置被占用`,
+      );
     } else if ((bookmark.kind === 'on' || bookmark.kind === 'inherited') && (bookmark.health === 'partial' || bookmark.warning)) {
       attention = true;
       attentionReasons.push(`${short} 未完全生效`);
@@ -712,7 +825,7 @@ export function summarizeSkillScope(
 
   if (ATTENTION_SKILL_STATUSES.has(skill.status)) attention = true;
   if (
-    snapshot.inbox.issues.some(
+    snapshot.issues.some(
       (issue) =>
         issue.status === 'open' &&
         (!issue.scopeKey || issue.scopeKey === scopeKey || issue.scopeKey === GLOBAL_SCOPE) &&
@@ -752,12 +865,8 @@ export function skillInitial(name: string): string {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Inbox, receipts & sources                                                  */
+/* Issues & sources                                                           */
 /* -------------------------------------------------------------------------- */
-
-export function openIssues(snapshot: Snapshot): InboxIssue[] {
-  return snapshot.inbox.issues.filter((issue) => issue.status === 'open');
-}
 
 export function issueActionLabel(action: IssueAction): string {
   // The backend already marks dialog-opening actions with a trailing ellipsis
@@ -768,7 +877,7 @@ export function issueActionLabel(action: IssueAction): string {
 
 const SEVERITY_RANK: Record<IssueSeverity, number> = { error: 0, warning: 1, info: 2 };
 
-export function sortIssues(issues: InboxIssue[]): InboxIssue[] {
+export function sortIssues(issues: Issue[]): Issue[] {
   return [...issues].sort((a, b) => {
     const rank = SEVERITY_RANK[a.severity] - SEVERITY_RANK[b.severity];
     if (rank !== 0) return rank;
@@ -776,34 +885,10 @@ export function sortIssues(issues: InboxIssue[]): InboxIssue[] {
   });
 }
 
-export interface IssueGroup {
-  severity: IssueSeverity;
-  label: string;
-  issues: InboxIssue[];
-}
-
-export function groupIssues(issues: InboxIssue[]): IssueGroup[] {
-  const sorted = sortIssues(issues);
-  const groups: IssueGroup[] = [];
-  for (const severity of ['error', 'warning', 'info'] as IssueSeverity[]) {
-    const items = sorted.filter((issue) => issue.severity === severity);
-    if (items.length > 0) {
-      groups.push({ severity, label: SEVERITY_GROUP_LABELS[severity], issues: items });
-    }
-  }
-  return groups;
-}
-
-export function sortedReceipts(snapshot: Snapshot): RefreshReceipt[] {
-  return [...snapshot.inbox.receipts].sort(
-    (a, b) => new Date(b.finishedAt).getTime() - new Date(a.finishedAt).getTime(),
-  );
-}
-
 /** Open issues that explain a skill's own source lifecycle (not its projections). */
-export function sourceIssuesForSkill(snapshot: Snapshot, skill: SkillView): InboxIssue[] {
+export function sourceIssuesForSkill(snapshot: Snapshot, skill: SkillView): Issue[] {
   return sortIssues(
-    snapshot.inbox.issues.filter(
+    snapshot.issues.filter(
       (issue) =>
         issue.status === 'open' &&
         !issue.kind.startsWith('activation-') &&

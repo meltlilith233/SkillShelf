@@ -20,7 +20,7 @@ export async function createSandbox(options: { remoteMap?: Record<string, string
   const root = await fs.realpath(temporaryRoot);
   const home = path.join(root, 'home');
   const data = path.join(root, 'data');
-  await fs.mkdir(home, { recursive: true });
+  await fs.mkdir(path.join(home, '.agents', 'skills'), { recursive: true });
   const remoteMap = options.remoteMap ?? {};
   const service = new SkillshelfService({
     homeDir: home,
@@ -35,7 +35,7 @@ export async function createSandbox(options: { remoteMap?: Record<string, string
     root,
     home,
     data,
-    skillsDir: path.join(home, 'Skills'),
+    skillsDir: path.join(home, '.agents', 'skills'),
     service,
     remoteMap,
     cleanup: async () => {

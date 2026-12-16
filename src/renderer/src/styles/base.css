@@ -988,3 +988,9 @@ strong {
     opacity: 1;
   }
 }
+
+.origin-tag--workspace {
+  border-color: var(--info-line);
+  background: var(--info-soft);
+  color: var(--info);
+}

@@ -7,6 +7,7 @@ import {
   isStrictlyInside,
   pathKey,
   randomId,
+  samePath,
   toPosixRelative,
 } from './paths';
 import {
@@ -153,6 +154,7 @@ export async function adoptLocalDirectory(
   originalDir: string,
   libraryDir: string,
   platform: NodeJS.Platform = process.platform,
+  preferredName?: string,
 ): Promise<AdoptResult> {
   const originalStat = await fs.lstat(originalDir);
   if (!originalStat.isDirectory() || originalStat.isSymbolicLink()) {
@@ -160,7 +162,19 @@ export async function adoptLocalDirectory(
   }
   const before = await buildManifestFromDirectory(originalDir);
   await ensureDir(libraryDir);
-  const homePath = path.join(libraryDir, `local-${crypto.randomBytes(6).toString('hex')}`);
+  const localRoot = path.join(libraryDir, 'local');
+  await ensureDir(localRoot);
+  const baseName = (preferredName ?? path.basename(originalDir))
+    .normalize('NFKC')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'skill';
+  let homePath = path.join(localRoot, baseName);
+  for (let index = 2; await pathExists(homePath); index += 1) {
+    homePath = path.join(localRoot, `${baseName}-${index}`);
+  }
 
   let directRename = false;
   try {
@@ -219,6 +233,63 @@ export async function adoptLocalDirectory(
     await removePathIfExists(staging);
     throw error;
   }
+}
+
+/**
+ * Undo a previous automatic adoption: put a library copy back at the original
+ * project path (which currently holds a link to it) and remove the library
+ * copy. Content is verified before the original link is replaced; on failure
+ * the link and library copy stay as they were.
+ */
+export async function restoreAdoptedDirectory(params: {
+  libraryDir: string;
+  homePath: string;
+  originalPath: string;
+  platform?: NodeJS.Platform;
+}): Promise<void> {
+  const { libraryDir, homePath, originalPath, platform = process.platform } = params;
+  const homeReal = await fs.realpath(homePath);
+  if (!isStrictlyInside(libraryDir, homeReal)) {
+    throw new AppError('FS_ERROR', '只能归还位于受管技能库内的副本。');
+  }
+  const originalStat = await fs.lstat(originalPath).catch(() => null);
+  if (!originalStat || !originalStat.isSymbolicLink()) {
+    throw new AppError('CONFLICT', '原位置已不是指向该副本的链接，无法自动归还。');
+  }
+  const linkReal = await fs.realpath(originalPath).catch(() => null);
+  if (!linkReal || !samePath(linkReal, homeReal)) {
+    throw new AppError('CONFLICT', '原位置的链接没有指向该副本，无法自动归还。');
+  }
+  const before = await buildManifestFromDirectory(homeReal);
+  const staging = path.join(
+    path.dirname(originalPath),
+    `.skillshelf-restore-${crypto.randomBytes(6).toString('hex')}`,
+  );
+  await fs.cp(homeReal, staging, { recursive: true, errorOnExist: true, force: false, dereference: false });
+  try {
+    const staged = await buildManifestFromDirectory(staging);
+    if (!manifestEquals(before, staged)) {
+      throw new AppError('FS_ERROR', '归还前的副本校验失败，原链接保持不变。');
+    }
+  } catch (error) {
+    await removePathIfExists(staging);
+    throw error;
+  }
+  await removeDirectoryLink(originalPath);
+  try {
+    await fs.rename(staging, originalPath);
+  } catch (error) {
+    await createDirectoryLink(homeReal, originalPath, platform).catch(() => undefined);
+    await removePathIfExists(staging);
+    throw error;
+  }
+  const after = await buildManifestFromDirectory(originalPath).catch(() => null);
+  if (!after || !manifestEquals(before, after)) {
+    await removePathIfExists(originalPath);
+    await createDirectoryLink(homeReal, originalPath, platform).catch(() => undefined);
+    throw new AppError('FS_ERROR', '归还后的内容校验失败，已恢复为原链接。');
+  }
+  await removeManagedHome(libraryDir, homeReal);
 }
 
 export interface UpstreamWriteFile {
