@@ -55,7 +55,7 @@ npm run verify:packaged             # 隔离沙箱冒烟 release/win-unpacked/Sk
 - `addWorkspace`/自定义 Agent 的路径、`localDir` 都经 realpath；不要拿未 realpath 的临时路径直接比字符串。
 - 删除工作区/自定义 Agent：只删 `createdBy: 'app'` 的链接；`existing` 链接保留并在 `leftExistingLinks` 返回。工作区技能不落盘，移除工作区后由扫描自然消失；项目目录保持原处。`removeSource` 存在本地改动时要求 `force: true`。
 - 旧版自动纳管的工作区技能（`library/local` 记录 + `localSkills`）：扫描开头只对「单一工作区、单一项目内链接、无全局激活」自动用 `restoreAdoptedDirectory` 归还；歧义项保留在全局书库并维护 `workspace-adoption` issue，动作为 `restore-to-workspace` / `keep-in-global`，`keptInGlobal` 持久化保留选择。
-- 测试里对超长列表调用 `scrollTo` 要传 `behavior: 'instant'`（`.app-main` 默认 `scroll-behavior: smooth`），否则会停在半路。无 GPU/无沙箱的 Windows 自动化环境可用 `SKILLSHELF_E2E_NO_SANDBOX=1` 与 `SKILLSHELF_E2E_DISABLE_GPU=1` 启动 E2E 与打包冒烟。
+- 测试里对超长列表调用 `scrollTo` 要传 `behavior: 'instant'`（`.app-main` 默认 `scroll-behavior: smooth`），否则会停在半路。无 GPU/无沙箱的 Windows 自动化环境可用 `SKILLSHELF_E2E_NO_SANDBOX=1` 与 `SKILLSHELF_E2E_DISABLE_GPU=1` 启动 E2E 与打包冒烟。Windows E2E 启动时注入 `--force-device-scale-factor=0.7` 以在所有显示器尺寸下保持 1380 CSS px 的宽屏视口；去掉它会让 1024×768 的托管 runner 被系统压到 1250px 断点以下，9 条宽屏用例与最大化按钮定位都会失败。窄窗用例仍用 `setContentSize(1100, 860)` 真实切换布局。toast 断言按文本过滤，不要依赖 `[data-sonner-toast]` 的 DOM 顺序或 `.last()`。
 
 ## UI 约定
 

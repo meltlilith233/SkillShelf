@@ -1,6 +1,8 @@
 # SkillShelf · 技能书架
 
-[![CI](https://github.com/meltlilith233/SkillShelf/actions/workflows/ci.yml/badge.svg)](https://github.com/meltlilith233/SkillShelf/actions/workflows/ci.yml)
+[![CI](https://github.com/meltlilith233/SkillShelf/actions/workflows/ci.yml/badge.svg)](https://github.com/meltlilith233/SkillShelf/actions/workflows/ci.yml) [![Code of Conduct](https://img.shields.io/badge/Contributor%20Covenant-2.1-4baaaa.svg)](CODE_OF_CONDUCT.md)
+
+> **English** — SkillShelf is a quiet, local-first desktop control plane for multi-agent skills. It brings skills from DSH, Claude Code, Codex, WorkBuddy, Cursor, and project folders into one inventory organized by **skill × agent × scope**, where every activation is checked against the real filesystem and can be undone. Download the Windows installer from [Releases](https://github.com/meltlilith233/SkillShelf/releases/latest); the documentation below is in Chinese.
 
 > 一个安静、本地优先的多 Agent 技能控制面。
 >
@@ -200,6 +202,7 @@ npm run verify:packaged # 用隔离沙箱冒烟 release/win-unpacked/SkillShelf.
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 环境、命令、编码/测试约定、提交与发布清单
 - [CHANGELOG.md](CHANGELOG.md) — 0.2.0 与 0.1.0 变更记录
 - [AGENTS.md](AGENTS.md) — 在本仓库工作的编码 Agent 操作简报
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — 社区行为准则（Contributor Covenant 2.1）
 - [LICENSE](LICENSE) — MIT
 
 ## 许可证
