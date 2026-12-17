@@ -72,23 +72,19 @@ npm run dist:win
 
 也可以直接运行 `npm run dev`（开发模式）或构建后运行 `npm run build`，再启动 `release/win-unpacked/SkillShelf.exe`（打包目录）。
 
-### macOS / Linux
+### Linux / macOS
 
-跨平台打包配置位于 [electron-builder.yml](electron-builder.yml)，CI 在对应 runner 上构建：
+Linux 安装包由 CI 在 Ubuntu runner 上构建并随 Releases 发布；本地构建命令：
 
 ```bash
-# 在 macOS 上
-npm ci && npm run dist:mac     # release/SkillShelf-0.2.0-<arch>.dmg / .zip
-
-# 在 Linux 上
 npm ci && npm run dist:linux   # release/SkillShelf-0.2.0-x64.AppImage
 ```
 
-macOS 产物未签名/未公证，Gatekeeper 可能需要右键打开或使用 `xattr` 放行；Linux AppImage 需 `chmod +x` 并具备 FUSE（或 `--appimage-extract-and-run`）。**当前只在 Windows 上验证，macOS/Linux 包尚未实测**，只提供配置与 CI 构建；详见[已知限制](#已知限制)。
+Linux AppImage 需 `chmod +x` 并具备 FUSE（或 `--appimage-extract-and-run`）。macOS 打包配置位于 [electron-builder.yml](electron-builder.yml)，保留本地构建命令 `npm ci && npm run dist:mac`（`release/SkillShelf-0.2.0-<arch>.dmg / .zip`），当前 CI 不构建 macOS 产物；macOS 产物未签名/未公证，Gatekeeper 可能需要右键打开或使用 `xattr` 放行。**当前只在 Windows 上验证，Linux 与 macOS 包尚未实测**；详见[已知限制](#已知限制)。
 
 ### 环境要求
 
-- **运行应用**：Windows 10/11 x64（已验证）；macOS / Linux 为配置与 CI 路径。远端来源需要系统 `PATH` 中可用的 **Git**；仅管理本地技能不依赖 Git。
+- **运行应用**：Windows 10/11 x64（已验证）；Linux 提供 CI 构建的 AppImage；macOS 提供本地构建配置。远端来源需要系统 `PATH` 中可用的 **Git**；仅管理本地技能不依赖 Git。
 - **从源码开发**：Node.js ≥ 22.12、npm、Git。`npm ci` 安装依赖；`npm run dev` 启动 Electron。
 
 ### 三分钟上手
@@ -163,7 +159,7 @@ macOS 产物未签名/未公证，Gatekeeper 可能需要右键打开或使用 `
 - **Windows 安装包**：`npm run dist:win` 生成 `release/SkillShelf-Setup-0.2.0.exe`（约 110 MB）；静默安装到临时目录、运行已安装应用、验证 `app.isPackaged`、真实激活链接与关闭到托盘，再静默卸载并确认安装目录与快捷方式清理。
 - **性能预算**（500 个本地技能、5 个 Agent，实测见 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)）：冷启动 1.27 s（预算 ≤2.5 s）、热启动 1.16 s（预算 ≤1.5 s）；搜索得到 1/10/100/63 条结果分别耗时 17.3/13.8/22.1/52.2 ms，清空搜索 22.3 ms（预算 ≤100 ms）。
 
-**尚未完成的验证**：验证环境无法访问 GitHub 的 Git 端点，因此没有对真实公网/私有 GitHub 仓库做在线接入测试；协议解析、镜像、刷新、冲突与失败处理全部通过**真实 `git` 命令 + 本地远端夹具**验证。私有仓库凭据逻辑完全委托给系统 Git，未用真实私有仓库验收。macOS/Linux 安装包与真实 Agent 运行时加载也未逐项验证。这些是发布前需要在具备对应网络/平台/凭据的环境中补做的验收项。
+**尚未完成的验证**：验证环境无法访问 GitHub 的 Git 端点，因此没有对真实公网/私有 GitHub 仓库做在线接入测试；协议解析、镜像、刷新、冲突与失败处理全部通过**真实 `git` 命令 + 本地远端夹具**验证。私有仓库凭据逻辑完全委托给系统 Git，未用真实私有仓库验收。Linux 安装包与 macOS 本地打包未实测，真实 Agent 运行时加载也未逐项验证。这些是发布前需要在具备对应网络/平台/凭据的环境中补做的验收项。
 
 ## 已知限制
 
@@ -173,7 +169,7 @@ macOS 产物未签名/未公证，Gatekeeper 可能需要右键打开或使用 `
 - **除默认的 `~/.agents/skills` 共享目录外，自定义本地发现目录不能落在 Agent 根目录内**；自定义 Agent 的全局目录也不能与本地发现目录或数据目录重叠；这些限制在添加时会被明确拒绝，以免绕过激活模型。
 - **真实 GitHub / 私有仓库**：见上节验证边界；需要可访问 GitHub 的网络环境与用户 Git 凭据补验。
 - **Agent 约定**：只有 DSH 根目录/优先级对照已安装的 0.3.0-rc.2 源码核对；其余四项为公开约定。Agent 的生效时机由各运行时决定，UI 中的「生效时机」是声明值，不是实时探测结果。
-- **平台验证**：Windows 安装/运行/卸载已实测；macOS 与 Linux 只有构建配置与 CI 工作流，未实际执行。Windows 安装包未签名，公开分发前需要证书。macOS `titlebar` 的隐藏交通灯布局也未经真机验证。
+- **平台验证**：Windows 安装/运行/卸载已实测；Linux AppImage 由 CI 构建但未实际运行验证；macOS 只有本地打包配置，未由 CI 构建也未真机验证。Windows 安装包未签名，公开分发前需要证书。macOS `titlebar` 的隐藏交通灯布局也未经真机验证。
 - **远端边界**：Git 依赖本机 `git`；上游技能必须包含合法 YAML frontmatter 的 `SKILL.md`；符号链接、子模块、越界路径会被拒绝；单仓库扫描上限为 1000 个文件、50 MB 总量、`SKILL.md` ≤512 KB。`local-retained`、仅本地改动的技能与冲突技能在移除来源时需要显式确认；移除会删除该来源安装的受管 Home 与对应激活。
 - **500+ 技能的列表**启用虚拟滚动（80 行以上）；不在视口内的行不会同时挂载到 DOM（键盘 Tab 逐行浏览仅覆盖当前窗口，滚动到该处后即可访问）。标准桌面与较大屏幕的滚动由浏览器原生滚动条与虚拟化层处理。
 - **大型书架的底部落点**：动态行高在首次滚动到底部时由逐行测量修正，必要时再滚动一次即可贴到最后一行；常规滚轮/触控板浏览不受影响。

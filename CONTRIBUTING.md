@@ -30,7 +30,7 @@ npm ci
 | `npm run verify:packaged` | 隔离沙箱冒烟 `release/win-unpacked/SkillShelf.exe`；可传任意 `SkillShelf.exe` 路径 |
 | `npm run icons` | 从 `build/icon.svg` 重新生成图标/托盘资源 |
 
-CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 Ubuntu 与 Windows 上运行 lint/typecheck/test/build/E2E；在 main/tag 推送与手动触发时额外构建 Windows、Linux、macOS 产物并上传 artifact。PR 默认只跑验证（不需要签名证书）。
+CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 Ubuntu 与 Windows 上运行 lint/typecheck/test/build/E2E；在 main/tag 推送与手动触发时额外构建 Windows 与 Linux 产物并上传 artifact。macOS 仅保留本地打包配置。PR 默认只跑验证（不需要签名证书）。
 
 ## 代码地图与约定
 

@@ -62,8 +62,6 @@ jobs:
             build: npm run dist:win
           - os: ubuntu-latest
             build: npm run dist:linux
-          - os: macos-latest
-            build: npm run dist:mac
     runs-on: ${{ matrix.os }}
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -84,8 +82,6 @@ jobs:
             release/*.exe
             release/*.exe.blockmap
             release/*.AppImage
-            release/*.dmg
-            release/*.zip
           if-no-files-found: error
           retention-days: 14
 
