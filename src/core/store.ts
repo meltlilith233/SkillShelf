@@ -125,6 +125,30 @@ export interface LocalSkillRecord {
   keptInGlobal?: boolean;
   /** Provenance for records created by current adoption paths; legacy records leave it unset. */
   adoptedOrigin?: 'global';
+  /** Original directory a managed copy was moved out of (set when adopted on demand). */
+  originPath?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Workspace skill whose Home was moved out of the project Agent directory into
+ * SkillShelf's managed library. The workspace keeps ownership; every Agent
+ * sees the skill only through projections.
+ */
+export interface ManagedWorkspaceSkillRecord {
+  id: string;
+  ownerScope: string;
+  name: string;
+  description: string;
+  homePath: string;
+  /** Original project directory a managed Home was moved out of. */
+  originPath?: string;
+  invocation: {
+    modelInvocable: boolean | null;
+    userInvocable: boolean | null;
+    note: string;
+  };
   createdAt: string;
   updatedAt: string;
 }
@@ -141,6 +165,7 @@ export interface ConfigState {
   sources: RemoteSourceRecord[];
   remoteSkills: RemoteSkillRecord[];
   localSkills: LocalSkillRecord[];
+  managedWorkspaceSkills: ManagedWorkspaceSkillRecord[];
   activations: ActivationRecord[];
   issues: Issue[];
   /** Local skill homes the user removed from the shelf; kept on disk and skipped by scans. */
@@ -165,6 +190,7 @@ export function defaultState(): ConfigState {
     sources: [],
     remoteSkills: [],
     localSkills: [],
+    managedWorkspaceSkills: [],
     activations: [],
     issues: [],
     ignoredLocalSkills: [],
@@ -334,6 +360,26 @@ const configStateSchema = z.object({
         }),
         keptInGlobal: z.boolean().optional(),
         adoptedOrigin: z.enum(['global']).optional(),
+        originPath: z.string().optional(),
+        createdAt: z.string(),
+        updatedAt: z.string(),
+      }),
+    )
+    .default([]),
+  managedWorkspaceSkills: z
+    .array(
+      z.object({
+        id: z.string(),
+        ownerScope: z.string(),
+        name: z.string(),
+        description: z.string(),
+        homePath: z.string(),
+        originPath: z.string().optional(),
+        invocation: z.object({
+          modelInvocable: z.boolean().nullable(),
+          userInvocable: z.boolean().nullable(),
+          note: z.string(),
+        }),
         createdAt: z.string(),
         updatedAt: z.string(),
       }),

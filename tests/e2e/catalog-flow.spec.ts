@@ -102,7 +102,7 @@ test('complete source catalog: add one skill, install more from the source, and 
   expect(snapshot.activations).toHaveLength(0);
 
   // Inventory groups remote skills by source only; there are no directory rows.
-  await openNav(page, '库存');
+  await openNav(page, '技能库');
   await waitForInventory(page, 4);
   await expect(page.locator('.tree-group').filter({ hasText: 'acme/library' })).toBeVisible();
   await expect(page.locator('.tree-group').filter({ hasText: 'acme/library' })).toContainText('2 个技能');

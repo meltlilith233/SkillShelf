@@ -342,7 +342,14 @@ export type MatrixVisual =
   | 'off'
   | 'unavailable';
 
-export type MatrixClick = 'enable' | 'disable' | 'jump-global' | 'focus-attention' | 'native-info' | 'unavailable';
+export type MatrixClick =
+  | 'enable'
+  | 'disable'
+  | 'move'
+  | 'focus-attention'
+  | 'native-info'
+  | 'convert-native'
+  | 'unavailable';
 
 export interface MatrixCellState {
   visual: MatrixVisual;
@@ -370,14 +377,6 @@ export function getMatrixCellState(
 ): MatrixCellState {
   const label = scopeLabel(snapshot, scopeKey);
   const skill = snapshot.skills.find((item) => item.id === skillId);
-  if (skill && skill.ownerScope !== GLOBAL_SCOPE && scopeKey !== skill.ownerScope) {
-    return {
-      visual: 'unavailable',
-      click: 'unavailable',
-      ariaLabel: `${agent.name} · ${label}：工作区技能只在其所属工作区生效`,
-      tooltip: '这是所属工作区的技能，不能在其他作用域启用。',
-    };
-  }
   const rel = relationFor(snapshot, skillId, agent.id, scopeKey);
   const eff = getEffective(snapshot, skillId, agent.id, scopeKey);
   const ok = effectiveOk(eff);
@@ -439,55 +438,32 @@ export function getMatrixCellState(
   if (scopeKey !== GLOBAL_SCOPE) {
     const globalRel = relationFor(snapshot, skillId, agent.id, GLOBAL_SCOPE);
     if (globalRel) {
-      if (globalRel.status === 'broken' || globalRel.status === 'blocked') {
-        const what = globalRel.status === 'broken' ? '投影损坏' : '投影被阻塞';
-        return {
-          visual: 'anomaly',
-          click: 'focus-attention',
-          relation: globalRel,
-          effective: eff,
-          health: globalRel.status,
-          via: 'global',
-          attentionId: attentionDomId(agent.id, GLOBAL_SCOPE),
-          ariaLabel: `${agent.name} · ${label}：全局激活${what}，查看处理方式`,
-          tooltip: `全局激活${what}：${relationDetail(globalRel)} 点击查看全局处理项。`,
-        };
-      }
-      if (globalRel.status === 'partial') {
-        return {
-          visual: 'inherited-warning',
-          click: 'jump-global',
-          relation: globalRel,
-          effective: eff,
-          health: 'partial',
-          via: 'global',
-          attentionId: attentionDomId(agent.id, GLOBAL_SCOPE),
-          ariaLabel: `${agent.name} · ${label}：继承全局启用，但全局记录仅部分生效。点击前往全局作用域`,
-          tooltip: `继承自全局启用，但全局记录仅部分生效：${relationDetail(globalRel)} 全局启用不能在这里单独停用；点击切到全局作用域。`,
-        };
-      }
-      if (ok) {
-        return {
-          visual: 'inherited',
-          click: 'jump-global',
-          relation: globalRel,
-          effective: eff,
-          health: 'active',
-          via: 'global',
-          ariaLabel: `${agent.name} · ${label}：继承全局启用，已验证生效。点击前往全局作用域`,
-          tooltip: '继承自全局启用。全局启用覆盖所有工作区，不能在这里单独停用；点击切到全局作用域。',
-        };
-      }
+      const broken = globalRel.status === 'broken' || globalRel.status === 'blocked';
+      const what = globalRel.status === 'broken' ? '投影损坏' : '投影被阻塞';
+      const stateText = broken
+        ? `全局激活${what}`
+        : globalRel.status === 'partial'
+          ? '继承全局启用，但全局记录仅部分生效'
+          : ok
+            ? '继承全局启用'
+            : `继承全局启用，但在此工作区${shortEffectiveProblem(eff)}`;
+      const detail = broken
+        ? relationDetail(globalRel)
+        : globalRel.status === 'partial'
+          ? relationDetail(globalRel)
+          : ok
+            ? globalRel.message?.trim() ?? ''
+            : describeEffective(eff);
       return {
-        visual: 'inherited-warning',
-        click: 'jump-global',
+        visual: broken ? 'anomaly' : globalRel.status === 'partial' || !ok ? 'inherited-warning' : 'inherited',
+        click: 'move',
         relation: globalRel,
         effective: eff,
-        health: 'active',
+        health: globalRel.status,
         via: 'global',
-        attentionId: attId,
-        ariaLabel: `${agent.name} · ${label}：继承全局启用，但在此工作区${shortEffectiveProblem(eff)}。点击前往全局作用域`,
-        tooltip: `继承自全局启用，但在此工作区${shortEffectiveProblem(eff)}：${describeEffective(eff)} 全局启用不能在这里单独停用；点击切到全局作用域。`,
+        ...(broken ? { attentionId: attentionDomId(agent.id, GLOBAL_SCOPE) } : {}),
+        ariaLabel: `${agent.name} · ${label}：${stateText}。点击改为仅在「${label}」启用`,
+        tooltip: `${stateText}${detail ? `：${detail}` : ''} 同一 Agent 不能同时在全局和工作区启用；点击会先确认，然后停用全局的该 Agent 并改为在「${label}」启用。`,
       };
     }
   }
@@ -502,6 +478,17 @@ export function getMatrixCellState(
         via: 'own',
         ariaLabel: `${agent.name} · ${label}：读取项目自带副本，可直接使用。查看说明`,
         tooltip: `${describeEffective(eff)} 点击查看说明。`,
+      };
+    }
+    const canAdopt = Boolean(skill && skill.placement === 'in-place' && scopeKey === skill.ownerScope);
+    if (canAdopt) {
+      return {
+        visual: 'native',
+        click: 'convert-native',
+        effective: eff,
+        via: 'own',
+        ariaLabel: `${agent.name} · ${label}：原生可见。点击停用（需先托管本体）`,
+        tooltip: `${agent.name} 直接读取本体目录${path ? `（${path}）` : ''}，尚无 SkillShelf 激活记录。点击停用前需先把本体迁入 SkillShelf 受管库。`,
       };
     }
     return {
@@ -917,4 +904,42 @@ export function sourceInstalledSkills(snapshot: Snapshot, source: SourceView): S
   return snapshot.skills.filter(
     (skill) => skill.origin === 'remote' && skill.remote?.sourceId === source.id,
   );
+}
+
+/* -------------------------------------------------------------------------- */
+/* Multi-scope skill helpers                                                  */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * Recorded relations of the same (skill × Agent) in the opposite scope group
+ * that would conflict with enabling it in `scopeKey`: for a workspace target
+ * the global relation, for the global target any workspace relation.
+ */
+export function conflictingRelationsFor(
+  snapshot: Snapshot,
+  skillId: string,
+  agentId: string,
+  scopeKey: ScopeKey,
+): ActivationView[] {
+  return snapshot.activations.filter(
+    (relation) =>
+      relation.skillId === skillId &&
+      relation.agentId === agentId &&
+      (scopeKey === GLOBAL_SCOPE ? relation.scopeKey !== GLOBAL_SCOPE : relation.scopeKey === GLOBAL_SCOPE),
+  );
+}
+
+/** Scopes where the skill currently has a recorded activation, in display order. */
+export function activeScopesFor(snapshot: Snapshot, skillId: string): ScopeKey[] {
+  const active = new Set(
+    snapshot.activations.filter((relation) => relation.skillId === skillId).map((relation) => relation.scopeKey),
+  );
+  return [GLOBAL_SCOPE, ...snapshot.workspaces.map((workspace) => workspace.id)].filter((key) => active.has(key));
+}
+
+/** Short label of the scopes where the skill is active; "未启用" when none. */
+export function skillScopeText(snapshot: Snapshot, skill: SkillView): string {
+  const scopes = activeScopesFor(snapshot, skill.id);
+  if (scopes.length === 0) return '未启用';
+  return scopes.map((scopeKey) => scopeLabel(snapshot, scopeKey)).join('、');
 }

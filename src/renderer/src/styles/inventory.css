@@ -162,19 +162,20 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: 6px;
 }
 
 .chip {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
-  padding: 0 11px;
+  height: 34px;
+  padding: 0 13px;
   border: 1px solid transparent;
-  border-radius: 15px;
+  border-radius: 17px;
+  background: transparent;
   color: var(--ink-2);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
@@ -186,37 +187,39 @@
 
 .chip:hover {
   background: var(--surface-2);
+  border-color: transparent;
   color: var(--ink);
 }
 
 .chip.is-active {
-  background: var(--ink);
-  color: var(--paper);
+  border-color: var(--accent-line);
+  background: var(--accent-softer);
+  color: var(--accent-strong);
+  font-weight: 650;
 }
 
 .chip.is-active:hover {
-  background: var(--ink);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
 }
 
 .chip__count {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 20px;
-  height: 19px;
-  padding: 0 5px;
-  border-radius: 9px;
-  background: var(--surface-3);
-  color: var(--ink-2);
-  font-size: 10.5px;
-  font-weight: 750;
+  min-width: 18px;
+  padding: 0 2px;
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1;
 }
 
 .chip.is-active .chip__count {
-  background: rgba(128, 128, 128, 0.24);
   color: inherit;
+  opacity: 0.82;
 }
 
 .chip__dot {
@@ -267,7 +270,7 @@
   /* Large shelves (500+ rows) stay responsive: off-screen rows keep their
      intrinsic height but skip layout/paint until they are scrolled to. */
   content-visibility: auto;
-  contain-intrinsic-size: auto 112px;
+  contain-intrinsic-size: auto 114px;
 }
 
 .skill-row:last-child {
@@ -426,9 +429,9 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: flex-end;
-  gap: 6px;
+  gap: 5px;
   flex: 0 1 auto;
-  max-width: 62%;
+  min-width: 0;
 }
 
 .skill-row__noagents {
@@ -442,15 +445,15 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   flex: none;
   height: 34px;
-  padding: 0 8px;
-  border: 1px dashed var(--line-strong);
-  border-radius: 8px 8px 9px 9px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   background: transparent;
-  color: var(--ink-2);
-  font-size: 11.5px;
+  color: var(--ink-3);
+  font-size: 12px;
   font-weight: 650;
   letter-spacing: 0.01em;
   line-height: 1;
@@ -466,32 +469,10 @@
 
 .bookmark__glyph {
   flex: none;
-  transition: transform var(--dur-fast) var(--ease);
 }
 
 .bookmark__label {
   line-height: 1;
-}
-
-.bookmark__scope {
-  display: inline-flex;
-  align-items: center;
-  height: 16px;
-  padding: 0 4px;
-  border: 1px solid var(--green-line);
-  border-radius: 4px;
-  background: var(--green-bg);
-  color: var(--green-ink);
-  font-size: 9px;
-  font-weight: 750;
-  letter-spacing: 0.04em;
-  line-height: 1;
-}
-
-.bookmark__scope--native {
-  border-color: var(--line);
-  background: var(--surface-3);
-  color: var(--ink-2);
 }
 
 .bookmark__warn {
@@ -519,16 +500,24 @@
   opacity: 0.7;
 }
 
+.bookmark--off {
+  border-color: var(--line-strong);
+  border-style: dashed;
+  background: transparent;
+  color: var(--ink-2);
+}
+
 .bookmark--off:hover:not(:disabled) {
   border-color: var(--ink-3);
+  border-style: solid;
   background: var(--surface);
   color: var(--ink);
   box-shadow: 0 1px 2px rgba(30, 24, 15, 0.07);
 }
 
 .bookmark--on {
+  border-color: var(--on-bg);
   background: var(--on-bg);
-  border: 1px solid var(--on-bg);
   color: var(--on-fg);
   box-shadow:
     0 1px 2px rgba(20, 35, 28, 0.24),
@@ -536,14 +525,8 @@
 }
 
 .bookmark--on:hover:not(:disabled) {
-  background: var(--on-bg-hover);
   border-color: var(--on-bg-hover);
-  color: var(--on-fg);
-}
-
-.bookmark--on .bookmark__scope {
-  background: rgba(255, 255, 255, 0.14);
-  border-color: rgba(255, 255, 255, 0.28);
+  background: var(--on-bg-hover);
   color: var(--on-fg);
 }
 
@@ -551,69 +534,31 @@
   color: var(--on-warn);
 }
 
-.bookmark--partial,
-.bookmark--inherited-warning,
-.bookmark--anomaly,
-.bookmark--blocked {
-  background: var(--warn-soft);
-  border: 1px solid var(--warn-line);
-  color: var(--warn);
-}
-
-.bookmark--partial:hover:not(:disabled),
-.bookmark--inherited-warning:hover:not(:disabled),
-.bookmark--anomaly:hover:not(:disabled),
-.bookmark--blocked:hover:not(:disabled) {
-  background: var(--warn-soft-strong);
-  border-color: var(--warn);
-  color: var(--warn);
-  box-shadow: 0 1px 2px rgba(60, 42, 12, 0.08);
-}
-
-.bookmark--partial .bookmark__scope,
-.bookmark--inherited-warning .bookmark__scope,
-.bookmark--anomaly .bookmark__scope {
-  background: transparent;
-  border-color: currentColor;
-  color: inherit;
-  opacity: 0.82;
-}
-
-.bookmark--inherited {
-  background: var(--green-soft);
-  border: 1px solid var(--green-line);
-  color: var(--green-ink);
-}
-
-.bookmark--inherited:hover:not(:disabled) {
-  background: var(--green-bg);
-  border-color: var(--green-ink);
-  color: var(--green-ink);
-  box-shadow: 0 1px 2px rgba(25, 45, 35, 0.08);
-}
-
-.bookmark--inherited .bookmark__scope {
-  background: transparent;
-  border-color: currentColor;
-  color: inherit;
-  opacity: 0.82;
-}
-
 .bookmark--native {
+  border-color: var(--line-strong);
   background: var(--surface);
-  border: 1px solid var(--line-strong);
   color: var(--ink-2);
 }
 
 .bookmark--native:hover:not(:disabled) {
   border-color: var(--ink-3);
+  background: var(--surface);
   color: var(--ink);
   box-shadow: 0 1px 2px rgba(30, 24, 15, 0.07);
 }
 
-.bookmark--anomaly .bookmark__glyph,
-.bookmark--blocked .bookmark__glyph {
-  opacity: 0.75;
+.bookmark--anomaly,
+.bookmark--blocked {
+  border-color: var(--warn-line);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.bookmark--anomaly:hover:not(:disabled),
+.bookmark--blocked:hover:not(:disabled) {
+  border-color: var(--warn);
+  background: var(--warn-soft-strong);
+  color: var(--warn);
 }
 
 /* --------------------------------- footer --------------------------------- */
@@ -653,10 +598,6 @@
     padding-left: 12px;
     padding-right: 10px;
   }
-
-  .skill-row__bookmarks {
-    max-width: 60%;
-  }
 }
 
 @media (max-width: 1140px) {
@@ -672,14 +613,10 @@
     margin-bottom: 22px;
   }
 
-  .skill-row__bookmarks {
-    gap: 5px;
-  }
-
   .bookmark {
     height: 32px;
     padding: 0 7px;
-    font-size: 11px;
+    font-size: 11.5px;
   }
 }
 
@@ -769,12 +706,13 @@
 
 .tree-row__scope {
   flex: none;
-  padding: 1px 6px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  color: var(--ink-3);
-  font-size: 10px;
-  font-weight: 650;
+  padding: 1px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--ink-2);
+  font-size: 10.5px;
+  font-weight: 700;
   line-height: 1.5;
 }
 
@@ -957,4 +895,289 @@
   background: var(--surface-2);
   font-size: 12px;
   color: var(--ink);
+}
+
+/* ----------------------------- unified skill row --------------------------- */
+
+.skill-row__side {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex: 0 1 auto;
+  max-width: 64%;
+  min-width: 0;
+}
+
+.skill-row__remove {
+  flex: none;
+  color: var(--ink-3);
+  opacity: 0.5;
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.skill-row:hover .skill-row__remove,
+.skill-row:focus-within .skill-row__remove {
+  opacity: 1;
+}
+
+.skill-row__remove:hover:not(:disabled),
+.skill-row__remove:focus-visible {
+  opacity: 1;
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.skill-row__scope {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 1px 6px 1px 5px;
+  border: 1px solid var(--line-soft);
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.skill-row__scope.is-unset {
+  background: transparent;
+  color: var(--ink-3);
+}
+
+.skill-row__scope svg {
+  flex: none;
+}
+
+.skill-row__path > span {
+  max-width: 44ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.filter-select__trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 40px;
+  padding: 0 32px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) var(--ease),
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.filter-select__trigger:hover,
+.filter-select__trigger[data-state='open'] {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.filter-select__trigger:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.filter-select__trigger.is-filtered {
+  border-color: var(--accent-line);
+  background: var(--accent-softer);
+  color: var(--accent);
+}
+
+.filter-select__trigger.is-filtered .filter-select__chevron {
+  color: var(--accent);
+}
+
+.filter-select__chevron {
+  position: absolute;
+  right: 10px;
+  color: var(--ink-3);
+  pointer-events: none;
+}
+
+.filter-select__menu {
+  min-width: 188px;
+}
+
+.scope-prompt {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0 2px;
+}
+
+.scope-prompt__option {
+  justify-content: flex-start;
+  width: 100%;
+}
+
+/* ----------------------------- scope view switch --------------------------- */
+
+.scope-switch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 14px;
+  padding: 3px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
+  background: var(--paper-2);
+  align-self: flex-start;
+  max-width: 100%;
+}
+
+.scope-switch__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease),
+    box-shadow var(--dur-fast) var(--ease);
+}
+
+.scope-switch__item:hover {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+
+.scope-switch__item:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.scope-switch__item.is-active {
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  font-weight: 650;
+  box-shadow: 0 1px 2px rgba(55, 43, 26, 0.08);
+}
+
+.scope-switch__item.is-active:hover {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.scope-switch__item.is-active svg {
+  color: var(--accent);
+}
+
+.scope-switch__count {
+  color: var(--ink-3);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.scope-switch__item.is-active .scope-switch__count {
+  color: var(--accent);
+}
+
+.scope-switch__label {
+  max-width: 24ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ----------------------------- bookmark variants --------------------------- */
+
+.bookmark__scope {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  border: 1px solid var(--green-ink);
+  border-radius: 999px;
+  background: var(--green-ink);
+  color: var(--surface);
+  font-size: 10px;
+  font-weight: 750;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+
+.bookmark__scope--native {
+  border-color: var(--ink-2);
+  background: var(--ink-2);
+  color: var(--paper);
+}
+
+.bookmark__scope--copy {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.bookmark--on .bookmark__scope {
+  border-color: rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--on-fg);
+}
+
+.bookmark--partial,
+.bookmark--inherited-warning {
+  border: 1px solid var(--warn-line);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.bookmark--partial:hover:not(:disabled),
+.bookmark--inherited-warning:hover:not(:disabled) {
+  border-color: var(--warn);
+  background: var(--warn-soft-strong);
+  color: var(--warn);
+}
+
+.bookmark--partial .bookmark__scope,
+.bookmark--inherited-warning .bookmark__scope,
+.bookmark--anomaly .bookmark__scope,
+.bookmark--blocked .bookmark__scope {
+  border-color: currentColor;
+  background: transparent;
+  color: inherit;
+}
+
+.bookmark--inherited {
+  border: 1px dashed var(--green-line);
+  background: var(--green-soft);
+  color: var(--green-ink);
+}
+
+.bookmark--inherited:hover:not(:disabled) {
+  border-style: solid;
+  border-color: var(--green-ink);
+  background: var(--green-bg);
+  color: var(--green-ink);
 }

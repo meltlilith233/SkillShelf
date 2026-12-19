@@ -1,4 +1,6 @@
 import type {
+  AdoptSkillRequest,
+  AdoptSkillResult,
   ActivationRequest,
   ActivationResult,
   AddCustomAgentRequest,
@@ -11,6 +13,8 @@ import type {
   BatchRemoveSkillsRequest,
   BatchRemoveSkillsResult,
   Bootstrap,
+  ConvertNativeSkillRequest,
+  ConvertNativeSkillResult,
   ErrorCode,
   InstallSourceRequest,
   InstallSourceResult,
@@ -155,6 +159,9 @@ export const api = {
     call((b) => b.installSourceSkills(input)),
 
   setActivation: (input: ActivationRequest): Promise<ActivationResult> => call((b) => b.setActivation(input)),
+  convertNativeSkill: (input: ConvertNativeSkillRequest): Promise<ConvertNativeSkillResult> =>
+    call((b) => b.convertNativeSkill(input)),
+  adoptSkill: (input: AdoptSkillRequest): Promise<AdoptSkillResult> => call((b) => b.adoptSkill(input)),
   batchSetActivation: (input: BatchActivationRequest): Promise<BatchActivationResult> =>
     call((b) => b.batchSetActivation(input)),
   batchRemoveSkills: (input: BatchRemoveSkillsRequest): Promise<BatchRemoveSkillsResult> =>

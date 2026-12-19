@@ -660,6 +660,38 @@
   font-size: 10.5px;
 }
 
+.confirm__facts {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 10px;
+}
+
+.confirm__facts li {
+  padding: 6px 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 11.5px;
+  line-height: 1.62;
+  overflow-wrap: anywhere;
+}
+
+.confirm__facts strong {
+  margin-right: 6px;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.confirm__facts code {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 10.5px;
+  color: var(--ink);
+}
+
 .confirm__list {
   display: flex;
   flex-direction: column;

@@ -37,6 +37,18 @@ const activationSchema = z.object({
   agentId: z.string(),
   scopeKey: z.string(),
   enabled: z.boolean(),
+  replaceConflicts: z.boolean().optional(),
+});
+
+const convertNativeSkillSchema = z.object({
+  skillId: z.string(),
+  agentId: z.string(),
+  scopeKey: z.string(),
+});
+
+const adoptSkillSchema = z.object({
+  skillId: z.string(),
+  agentId: z.string().optional(),
 });
 
 const installSourceSkillsSchema = z.object({
@@ -130,6 +142,12 @@ export function registerIpc(context: IpcContext): void {
   );
   handle(IPC_CHANNELS.setActivation, (raw): Promise<ActivationResult> =>
     service.setActivation(parse(activationSchema, raw)),
+  );
+  handle(IPC_CHANNELS.convertNativeSkill, (raw) =>
+    service.convertNativeSkill(parse(convertNativeSkillSchema, raw)),
+  );
+  handle(IPC_CHANNELS.adoptSkill, (raw) =>
+    service.adoptSkill(parse(adoptSkillSchema, raw)),
   );
   handle(IPC_CHANNELS.batchSetActivation, (raw) => service.setBatchActivation(parse(batchActivationSchema, raw)));
   handle(IPC_CHANNELS.batchRemoveSkills, (raw) => service.removeSkills(parse(batchRemoveSkillsSchema, raw)));

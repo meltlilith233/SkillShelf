@@ -1,8 +1,12 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import {
   IPC_CHANNELS,
+  type AdoptSkillRequest,
+  type AdoptSkillResult,
   type ActivationRequest,
   type ActivationResult,
+  type ConvertNativeSkillRequest,
+  type ConvertNativeSkillResult,
   type AddCustomAgentRequest,
   type AddCustomAgentResult,
   type AddLocalDirRequest,
@@ -52,6 +56,9 @@ const api: SkillshelfApi = {
   installSourceSkills: (input: InstallSourceSkillsRequest) =>
     invoke<InstallSourceResult>(IPC_CHANNELS.installSourceSkills, input),
   setActivation: (input: ActivationRequest) => invoke<ActivationResult>(IPC_CHANNELS.setActivation, input),
+  convertNativeSkill: (input: ConvertNativeSkillRequest) =>
+    invoke<ConvertNativeSkillResult>(IPC_CHANNELS.convertNativeSkill, input),
+  adoptSkill: (input: AdoptSkillRequest) => invoke<AdoptSkillResult>(IPC_CHANNELS.adoptSkill, input),
   batchSetActivation: (input: BatchActivationRequest) =>
     invoke<BatchActivationResult>(IPC_CHANNELS.batchSetActivation, input),
   batchRemoveSkills: (input: BatchRemoveSkillsRequest) =>

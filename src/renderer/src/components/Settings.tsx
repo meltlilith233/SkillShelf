@@ -21,6 +21,7 @@ import type {
   RootInfo,
   ThemeSetting,
   UpdateSettingsRequest,
+  Workspace,
 } from '@shared/contracts';
 import { api, errorMessage } from '../lib/api';
 import { cn } from '../lib/cn';
@@ -92,7 +93,7 @@ function intervalOptionLabel(minutes: number): string {
 
 export function Settings() {
   const runtime = useRuntime();
-  const { snapshot, app, adopt, openPath, themeSetting, setTheme, themePending } = runtime;
+  const { snapshot, app, adopt, openPath, themeSetting, setTheme, themePending, scopeKey, setScope } = runtime;
 
   const [savingKey, setSavingKey] = useState<string | null>(null);
 
@@ -107,6 +108,10 @@ export function Settings() {
   const [removeAgentTarget, setRemoveAgentTarget] = useState<AgentView | null>(null);
   const [removingAgent, setRemovingAgent] = useState(false);
   const [removeAgentError, setRemoveAgentError] = useState<string | null>(null);
+
+  const [removeWorkspaceTarget, setRemoveWorkspaceTarget] = useState<Workspace | null>(null);
+  const [removingWorkspace, setRemovingWorkspace] = useState(false);
+  const [removeWorkspaceError, setRemoveWorkspaceError] = useState<string | null>(null);
 
   const builtinAgents = snapshot.agents.filter((agent) => agent.builtin);
   const customAgents = snapshot.agents.filter((agent) => !agent.builtin);
@@ -196,6 +201,25 @@ export function Settings() {
       setRemoveDirError(errorMessage(error));
     } finally {
       setRemovingDir(false);
+    }
+  };
+
+  const removeWorkspace = async (): Promise<void> => {
+    if (!removeWorkspaceTarget) return;
+    setRemovingWorkspace(true);
+    setRemoveWorkspaceError(null);
+    try {
+      const result = await api.removeWorkspace({ workspaceId: removeWorkspaceTarget.id });
+      adopt(result.snapshot);
+      if (scopeKey === removeWorkspaceTarget.id) setScope('global');
+      toast.success(result.message || `已移除工作区「${removeWorkspaceTarget.name}」`, {
+        description: result.leftExistingLinks.length > 0 ? `${result.leftExistingLinks.length} 个既有链接保持原样。` : '相关启用链接已清理。',
+      });
+      setRemoveWorkspaceTarget(null);
+    } catch (error) {
+      setRemoveWorkspaceError(errorMessage(error));
+    } finally {
+      setRemovingWorkspace(false);
     }
   };
 
@@ -493,8 +517,56 @@ export function Settings() {
               <code>
                 {app.defaultLocalDirDisplay}/&lt;name&gt;/SKILL.md
               </code>
-              ，或放进 Agent 的技能目录。Agent 目录里发现的本地技能会被自动纳管，既有的链接会被识别与尊重；内容始终保持只读，不会被 SkillShelf 改写或搬走。
+              ，或放进 Agent 的技能目录。扫描只登记、不改写文件：原位发现的技能不会自动搬移，只有你点「停用」或要把它用到原位置以外的范围时才会纳入管理。
             </p>
+          </div>
+        </Section>
+
+        <Section
+          id="settings-workspaces"
+          title="工作区"
+          intro={<p>工作区是项目目录。技能库会读取其中的 Agent 技能目录，扫描只读登记，不改动项目文件。</p>}
+        >
+          {snapshot.workspaces.length === 0 ? (
+            <p className="settings-empty">还没有工作区。添加一个项目目录后，技能库会显示它自己的技能，并可以按需把它们启用到全局或其他工作区。</p>
+          ) : (
+            <ul className="registry-list">
+              {snapshot.workspaces.map((workspace) => (
+                <li key={workspace.id} className="registry-item">
+                  <div className="registry-item__main">
+                    <strong>{workspace.name}</strong>
+                    <code title={workspace.path}>{workspace.displayPath}</code>
+                  </div>
+                  <div className="registry-item__actions">
+                    <button
+                      type="button"
+                      className="btn btn--quiet btn--sm"
+                      onClick={() => void openPath({ kind: 'workspace', workspaceId: workspace.id })}
+                    >
+                      <FolderOpen size={14} strokeWidth={1.8} aria-hidden="true" />
+                      打开
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--quiet btn--sm btn--danger-text"
+                      onClick={() => {
+                        setRemoveWorkspaceError(null);
+                        setRemoveWorkspaceTarget(workspace);
+                      }}
+                    >
+                      <Trash2 size={14} strokeWidth={1.8} aria-hidden="true" />
+                      移除…
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="settings-actions">
+            <button type="button" className="btn btn--soft btn--sm" onClick={() => runtime.openAddWorkspace()}>
+              <Plus size={14} strokeWidth={2} aria-hidden="true" />
+              添加工作区
+            </button>
           </div>
         </Section>
 
@@ -741,6 +813,29 @@ export function Settings() {
           </>
         }
       />
+
+      <ConfirmDialog
+        open={removeWorkspaceTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !removingWorkspace) setRemoveWorkspaceTarget(null);
+        }}
+        kicker="移除工作区"
+        title={`移除工作区「${removeWorkspaceTarget?.name ?? ''}」？`}
+        tone="danger"
+        confirmLabel={removingWorkspace ? '正在移除…' : '移除工作区'}
+        cancelLabel="先保留"
+        pending={removingWorkspace}
+        error={removeWorkspaceError}
+        onConfirm={() => void removeWorkspace()}
+        description={
+          <>
+            会清理本应用为这个工作区创建的<strong>工作区级启用链接与记录</strong>并取消注册；其他范围与全局书库里的启用不受影响。
+            项目里的技能目录与文件原样保留在原处。
+          </>
+        }
+      >
+        {removeWorkspaceTarget ? <p className="confirm__context"><code>{removeWorkspaceTarget.displayPath}</code></p> : null}
+      </ConfirmDialog>
 
       <ConfirmDialog
         open={removeAgentTarget !== null}

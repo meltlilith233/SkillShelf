@@ -1,8 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
-import { toast } from 'sonner';
-import type { AgentView, SkillView } from '@shared/contracts';
-import { activationKey, compareSkillNames, getBookmarkState, ownedSkillsForScope, targetableAgents, type BookmarkState } from '../lib/derive';
+import { activationKey, compareSkillNames, getBookmarkState, ownedSkillsForScope, targetableAgents } from '../lib/derive';
 import { useRuntime } from '../hooks/useRuntime';
 import { AgentBookmark } from './AgentBookmark';
 import { Modal } from './Modal';
@@ -20,7 +18,7 @@ interface GlobalShelfPickerProps {
  */
 export function GlobalShelfPicker({ open, onOpenChange, workspaceId, workspaceName }: GlobalShelfPickerProps) {
   const runtime = useRuntime();
-  const { snapshot, setActivation, pendingActivations, setScope, openSkill } = runtime;
+  const { snapshot, pendingActivations, toggleBookmarkActivation } = runtime;
   const [query, setQuery] = useState('');
 
   useEffect(() => {
@@ -39,27 +37,6 @@ export function GlobalShelfPicker({ open, onOpenChange, workspaceId, workspaceNa
 
   if (!workspaceId) return null;
 
-  const handleBookmark = (skill: SkillView, agent: AgentView, state: BookmarkState): void => {
-    if (state.kind === 'off') {
-      void setActivation({ skillId: skill.id, agentId: agent.id, scopeKey: workspaceId, enabled: true });
-      return;
-    }
-    if (state.kind === 'on') {
-      void setActivation({ skillId: skill.id, agentId: agent.id, scopeKey: workspaceId, enabled: false });
-      return;
-    }
-    if (state.kind === 'inherited') {
-      onOpenChange(false);
-      setScope('global');
-      toast('已切到全局作用域', {
-        description: `「${skill.name}」已为 ${agent.name} 全局启用，覆盖所有工作区。`,
-      });
-      return;
-    }
-    onOpenChange(false);
-    openSkill(skill.id);
-  };
-
   return (
     <Modal
       open={open}
@@ -68,7 +45,7 @@ export function GlobalShelfPicker({ open, onOpenChange, workspaceId, workspaceNa
       title="从全局书库启用"
       description={
         <>
-          为「{workspaceName}」选择全局书库里的技能。点击 Agent 书签即可只为本项目启用；技能本体仍保存在全局书库，停用只移除项目里的链接。
+          为「{workspaceName}」选择全局书库里的技能。点击 Agent 书签即可只为本项目启用；技能本体仍保存在全局书库，停用只移除项目里的链接。原位技能首次启用到工作区时会先确认并纳入受管库。
         </>
       }
       size="lg"
@@ -108,7 +85,7 @@ export function GlobalShelfPicker({ open, onOpenChange, workspaceId, workspaceNa
                 </span>
                 <p className="shelf-picker__desc">{skill.description?.trim() || '未填写描述。'}</p>
               </div>
-              <div className="skill-row__bookmarks" role="group" aria-label={`「${skill.name}」的 Agent 启用开关`}>
+              <div className="skill-row__bookmarks" role="group" aria-label={`「${skill.name}」的 Agent 开关`}>
                 {agents.map((agent) => {
                   const state = getBookmarkState(snapshot, skill.id, agent.id, workspaceId);
                   const key = activationKey(skill.id, agent.id, workspaceId);
@@ -119,8 +96,8 @@ export function GlobalShelfPicker({ open, onOpenChange, workspaceId, workspaceNa
                       skillName={skill.name}
                       scopeName={workspaceName}
                       state={state}
-                      pending={pendingActivations.has(key)}
-                      onActivate={() => handleBookmark(skill, agent, state)}
+                      pending={pendingActivations.has(key) || pendingActivations.has(`adopt:${skill.id}`)}
+                      onActivate={() => toggleBookmarkActivation(skill, agent, workspaceId)}
                     />
                   );
                 })}

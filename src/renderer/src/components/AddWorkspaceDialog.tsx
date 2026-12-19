@@ -66,11 +66,10 @@ export function AddWorkspaceDialog({ open, onOpenChange }: AddWorkspaceDialogPro
         ...(name.trim() ? { name: name.trim() } : {}),
       });
       runtime.adopt(result.snapshot);
-      onOpenChange(false);
-      if (runtime.selectedSkillId) runtime.closeInspector();
       runtime.setScope(result.workspaceId);
+      onOpenChange(false);
       toast.success(result.message || '已添加工作区', {
-        description: '已切到该工作区的书架；项目里的技能目录保持原样，只在这里显示和管理。',
+        description: '项目里的技能会出现在这个工作区的书架里，扫描只读登记，不改动项目文件。',
       });
     } catch (submitError) {
       setError(errorMessage(submitError));

@@ -4,7 +4,6 @@ import { Command } from 'cmdk';
 import {
   BookOpen,
   Check,
-  Folder,
   FolderGit2,
   FolderPlus,
   Globe,
@@ -19,7 +18,12 @@ import {
 } from 'lucide-react';
 import type { ThemeSetting } from '@shared/contracts';
 import { cn } from '../lib/cn';
-import { borrowedGlobalSkillsForWorkspace, compareSkillNames, ownedSkillsForScope } from '../lib/derive';
+import {
+  borrowedGlobalSkillsForWorkspace,
+  compareSkillNames,
+  ownedSkillsForScope,
+  skillScopeText,
+} from '../lib/derive';
 import { THEME_LABELS } from '../lib/labels';
 import { useRuntime } from '../hooks/useRuntime';
 import { Kbd } from './ui';
@@ -45,11 +49,11 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   }, [open]);
 
   const skills = useMemo(() => {
-    const visible =
+    const list =
       scopeKey === 'global'
         ? ownedSkillsForScope(snapshot, 'global')
         : [...ownedSkillsForScope(snapshot, scopeKey), ...borrowedGlobalSkillsForWorkspace(snapshot, scopeKey)];
-    return [...visible].sort(compareSkillNames);
+    return [...list].sort(compareSkillNames);
   }, [snapshot, scopeKey]);
 
   const closeThen = (action: () => void): void => {
@@ -68,7 +72,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         <Dialog.Content className="command-dialog" aria-describedby="command-desc">
           <Dialog.Title className="sr-only">命令面板</Dialog.Title>
           <Dialog.Description id="command-desc" className="sr-only">
-            搜索并执行 SkillShelf 的命令，或按名称搜索技能并打开检查器。使用上下方向键选择，回车执行，Esc 关闭。
+            搜索并执行 SkillShelf 的命令，或按名称搜索技能并打开详情。使用上下方向键选择，回车执行，Esc 关闭。
           </Dialog.Description>
           <Command label="命令面板" loop className="command">
             <div className="command__input-row">
@@ -92,14 +96,14 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
               <Command.Group heading="前往">
                 <Command.Item
                   className="command-item"
-                  value="前往 库存 书架 inventory"
-                  keywords={['库存', '技能', 'inventory']}
+                  value="前往 技能库 库存 书架 inventory"
+                  keywords={['技能库', '库存', '技能', 'inventory']}
                   onSelect={() => go('inventory')}
                 >
                   <span className="command-item__icon" aria-hidden="true">
                     <LibraryBig size={16} strokeWidth={1.8} />
                   </span>
-                  <span className="command-item__label">库存</span>
+                  <span className="command-item__label">技能库</span>
                   <span className="command-item__meta">浏览全部技能</span>
                 </Command.Item>
                 <Command.Item
@@ -117,29 +121,29 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                 <Command.Item
                   className="command-item"
                   value="前往 打开 设置 preferences settings"
-                  keywords={['设置', '偏好', '外观', 'agents', 'settings']}
+                  keywords={['设置', '偏好', '外观', '工作区', 'agents', 'settings']}
                   onSelect={() => go('settings')}
                 >
                   <span className="command-item__icon" aria-hidden="true">
                     <SettingsIcon size={16} strokeWidth={1.8} />
                   </span>
                   <span className="command-item__label">设置</span>
-                  <span className="command-item__meta">外观、后台、Agent 注册表</span>
+                  <span className="command-item__meta">外观、后台、工作区与 Agent 注册表</span>
                 </Command.Item>
               </Command.Group>
 
-              <Command.Group heading="切换作用域">
+              <Command.Group heading="切换范围视图">
                 <Command.Item
                   className="command-item"
-                  value="作用域 切换 全局 scope global"
-                  keywords={['作用域', '全局', 'scope', 'global']}
+                  value="作用域 范围视图 切换 全局 scope global"
+                  keywords={['作用域', '范围', '全局', 'scope', 'global']}
                   onSelect={() => closeThen(() => runtime.setScope('global'))}
                 >
                   <span className="command-item__icon" aria-hidden="true">
                     <Globe size={16} strokeWidth={1.8} />
                   </span>
-                  <span className="command-item__label">全局</span>
-                  <span className="command-item__meta">对所有工作区生效</span>
+                  <span className="command-item__label">切换到全局视图</span>
+                  <span className="command-item__meta">浏览全局书库</span>
                   {scopeKey === 'global' ? (
                     <span className="command-item__current">
                       <Check size={12} strokeWidth={2.2} aria-hidden="true" />
@@ -151,12 +155,12 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                   <Command.Item
                     key={workspace.id}
                     className="command-item"
-                    value={`作用域 切换 工作区 ${workspace.name} scope workspace ${workspace.id}`}
-                    keywords={['作用域', '工作区', '切换', workspace.name, workspace.displayPath]}
+                    value={`作用域 范围视图 切换 工作区 ${workspace.name} scope workspace ${workspace.id}`}
+                    keywords={['作用域', '范围', '工作区', 'workspace', workspace.name, workspace.id]}
                     onSelect={() => closeThen(() => runtime.setScope(workspace.id))}
                   >
                     <span className="command-item__icon" aria-hidden="true">
-                      <Folder size={16} strokeWidth={1.8} />
+                      <LibraryBig size={16} strokeWidth={1.8} />
                     </span>
                     <span className="command-item__label">{workspace.name}</span>
                     <span className="command-item__meta">{workspace.displayPath}</span>
@@ -181,7 +185,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                     <Plus size={16} strokeWidth={2} />
                   </span>
                   <span className="command-item__label">添加远端来源</span>
-                  <span className="command-item__meta">扫描 GitHub 仓库并安装技能</span>
+                  <span className="command-item__meta">扫描 GitHub 仓库并收录技能</span>
                 </Command.Item>
                 <Command.Item
                   className="command-item"
@@ -236,18 +240,16 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                 })}
               </Command.Group>
 
-              <Command.Group heading="技能 · 打开检查器">
+              <Command.Group heading="技能 · 打开详情">
                 {skills.map((skill) => (
                   <Command.Item
                     key={skill.id}
                     className="command-item command-item--skill"
                     value={`技能 ${skill.name}`}
-                    keywords={['技能', '检查器', '打开', skill.name, skill.description, skill.origin]}
+                    keywords={['技能', '详情', '打开', skill.name, skill.description, skill.origin]}
                     onSelect={() =>
                       closeThen(() => {
-                        if (skill.ownerScope !== 'global' && skill.ownerScope !== scopeKey) {
-                          runtime.setScope(skill.ownerScope);
-                        }
+                        if (skill.ownerScope !== 'global') runtime.setScope(skill.ownerScope);
                         runtime.openSkill(skill.id);
                       })
                     }
@@ -260,11 +262,12 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                     <span
                       className={cn(
                         'origin-tag',
-                        skill.ownerScope !== 'global' ? 'origin-tag--workspace' : `origin-tag--${skill.origin}`,
+                        skill.placement === 'in-place' ? 'origin-tag--workspace' : `origin-tag--${skill.origin}`,
                       )}
                     >
-                      {skill.ownerScope !== 'global' ? '工作区' : skill.origin === 'remote' ? '远端' : '本地'}
+                      {skill.placement === 'in-place' ? '原位' : skill.origin === 'remote' ? '远端' : '受管'}
                     </span>
+                    <span className="command-item__meta">{skillScopeText(snapshot, skill)}</span>
                   </Command.Item>
                 ))}
               </Command.Group>
@@ -281,7 +284,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
               <span className="command__hint">
                 <Kbd>Esc</Kbd> 关闭
               </span>
-              <span className="command__footer-note">按名称选中技能，会在库存右侧打开检查器</span>
+              <span className="command__footer-note">按名称选中技能，会在右侧打开详情</span>
             </div>
           </Command>
         </Dialog.Content>

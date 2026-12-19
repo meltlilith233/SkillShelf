@@ -58,7 +58,8 @@ CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 Ubuntu 与 Windo
 | `SKILLSHELF_USER_DATA_DIR` | 替代 Chromium userData/单实例锁目录（E2E 必须） |
 | `SKILLSHELF_DISABLE_AUTO=1` | 关闭启动刷新、每 8s 扫描、每 30s 定时 tick（E2E 确定性） |
 | `SKILLSHELF_GIT_REMOTE_MAP` | JSON `{"owner/repo":"<本地 Git 仓库路径或 URL>"}`；远端夹具/离线镜像用 |
-| `SKILLSHELF_E2E_NO_SANDBOX=1` | E2E 启动参数加 `--no-sandbox`（仅无 setuid sandbox 的 Linux CI 使用） |
+| `SKILLSHELF_E2E_NO_SANDBOX=1` | E2E/benchmark 启动参数加 `--no-sandbox`（无 setuid sandbox 或无 GPU 的自动化环境） |
+| `SKILLSHELF_E2E_DISABLE_GPU=1` | E2E/benchmark 启动参数加 `--disable-gpu`（无可用 GPU 的自动化环境） |
 
 `SKILLSHELF_GIT_REMOTE_MAP` 的注意点：mirror 的 `origin` 在首次 `clone --mirror` 时固定，之后改 map 不会改已有 mirror 的 fetch 目标；模拟断网/失败请移走或重命名原仓库路径。`remoteMap` 是 **clone/fetch 地址**，`SourceView.repoUrl` 仍保留规范化后的 GitHub URL。
 
@@ -68,12 +69,12 @@ CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 Ubuntu 与 Windo
 - **集成**（`tests/integration`）：真实临时目录、真实 `git` 与本地夹具；覆盖状态机/竞态/回滚/保留语义。至少覆盖成功、失败保留旧状态、以及重试恢复路径。
 - **E2E**（`tests/e2e`）：真实 Electron + preload/IPC + 真实磁盘；断言真实链接、真实刷新结果、键盘路径与无 console/pageerror。UI 改动请跑 `tests/e2e` 全量，而不只运行单个 spec。
 - **打包冒烟**：改动 main/preload/资源/electron-builder 后运行 `npm run dist:win`，再用 `node scripts/verify-packaged.mjs <安装后的 SkillShelf.exe>` 验证 `app.isPackaged`、图标资源、真实激活与关闭到托盘。
-- **性能**：改列表渲染、扫描或搜索时跑 `npm run benchmark` 并更新 [docs/PERFORMANCE.md](docs/PERFORMANCE.md) 的结果与说明；`large-shelf.spec.ts` 必须继续通过。
+- **性能**：改列表渲染、扫描或搜索时跑 `npm run benchmark` 并更新 [docs/PERFORMANCE.md](docs/PERFORMANCE.md) 的结果与说明；500 技能启动、挂载行数与搜索响应以 benchmark 输出为准。
 
 ### 调试小贴士
 
 - E2E 失败时的截图、trace 在 `test-results/`（已忽略）；`npx playwright show-trace <trace.zip>` 查看。
-- `tests/e2e/large-shelf.spec.ts` 会写 500 个小技能再启动 Electron，约 4 秒；它验证 >80 行虚拟化窗口与精确计数。
+- 大书架（500 技能）的虚拟化窗口、挂载行数与精确计数由 `npm run benchmark` 在隔离沙箱里测量（>80 行走窗口化列表）；常规交互由 `tests/e2e` 的 `smoke` / `catalog-flow` / `scope-flow` 覆盖。
 - 手工检查打包应用：`release/win-unpacked/SkillShelf.exe` 可直接运行；无隔离环境时会使用真实用户数据，调试沙箱请用 `node scripts/verify-packaged.mjs` 或在临时 shell 中设置上面的 `SKILLSHELF_*` 变量。
 
 ## 修改前后检查清单

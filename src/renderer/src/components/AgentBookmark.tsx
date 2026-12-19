@@ -48,26 +48,26 @@ export function AgentBookmark({ agent, skillName, scopeName, state, pending, onA
       break;
     case 'inherited':
       actionLabel = state.warning
-        ? '继承全局启用，但在此作用域未完全生效。点击前往全局作用域'
-        : '继承全局启用。点击前往全局作用域';
+        ? '继承全局启用，但在此作用域未完全生效。点击改为在此作用域启用'
+        : '继承全局启用。点击改为在此作用域启用';
       tooltip = state.warning
-        ? `继承自全局启用，但未完全生效：${state.warning} 全局启用覆盖所有工作区，不能在这里单独停用。点击切到全局作用域。`
-        : '继承自全局启用。全局启用覆盖所有工作区，不能在这里单独停用；点击切到全局作用域。';
+        ? `继承自全局启用，但未完全生效：${state.warning} 点击会先确认，然后停用全局的该 Agent 并改为在「${scopeName}」启用。`
+        : `继承自全局启用。同一 Agent 不能同时在全局和工作区启用；点击会先确认，然后停用全局的该 Agent 并改为在「${scopeName}」启用。`;
       break;
     case 'anomaly':
-      actionLabel = `激活异常（${state.health === 'blocked' ? '被阻塞' : '投影损坏'}）。打开检查器查看`;
+      actionLabel = `激活异常（${state.health === 'blocked' ? '被阻塞' : '投影损坏'}）。打开详情查看`;
       tooltip = `${short}：${state.health === 'blocked' ? '激活被阻塞' : '投影损坏'}${
         state.relation?.message ? ` — ${state.relation.message}` : ''
-      }。点击打开检查器，查看处理方式。`;
+      }。点击打开详情，查看处理方式。`;
       break;
     case 'native': {
       const path = state.effective?.winner?.displayPath ?? state.effective?.shadowedBy?.displayPath;
       if (state.effective?.via === 'agent-copy') {
-        actionLabel = `${short} 自带同名技能，可直接使用。打开检查器查看`;
-        tooltip = `${short}：项目里已有同名技能，${short} 会直接读取它${path ? `（${path}）` : ''}，无需启用。点击打开检查器查看说明。`;
+        actionLabel = `${short} 自带同名技能，可直接使用。打开详情查看`;
+        tooltip = `${short}：项目里已有同名技能，${short} 会直接读取它${path ? `（${path}）` : ''}，无需启用。点击打开详情查看说明。`;
       } else {
-        actionLabel = '原生可见，尚无激活记录。打开检查器查看';
-        tooltip = `${short}：在 Agent 目录中原已可见，尚无 SkillShelf 激活记录。点击打开检查器查看。`;
+        actionLabel = '原位可见，尚无激活记录。打开详情查看';
+        tooltip = `${short}：在 Agent 目录中原已可见，尚无 SkillShelf 激活记录。点击打开详情查看。`;
       }
       break;
     }
@@ -75,14 +75,14 @@ export function AgentBookmark({ agent, skillName, scopeName, state, pending, onA
       const status = state.effective?.status;
       const path = state.effective?.winner?.displayPath ?? state.effective?.shadowedBy?.displayPath;
       if (status === 'shadowed') {
-        actionLabel = '同名技能优先，书库副本未生效。打开检查器查看';
-        tooltip = `${short}：${short} 会先读取自己的同名技能${path ? `（${path}）` : ''}，SkillShelf 里的 ${skillName} 在 ${short} 不生效。点击打开检查器查看说明。`;
+        actionLabel = '同名技能优先，书库副本未生效。打开详情查看';
+        tooltip = `${short}：${short} 会先读取自己的同名技能${path ? `（${path}）` : ''}，SkillShelf 里的 ${skillName} 在 ${short} 不生效。点击打开详情查看说明。`;
       } else if (status === 'inconsistent') {
-        actionLabel = '启用链接失效。打开检查器查看';
-        tooltip = `${short}：已记录的启用链接缺失或被替换。点击打开检查器查看说明。`;
+        actionLabel = '启用链接失效。打开详情查看';
+        tooltip = `${short}：已记录的启用链接缺失或被替换。点击打开详情查看说明。`;
       } else {
-        actionLabel = '目标位置被占用。打开检查器查看';
-        tooltip = `${short}：目标位置被占用，投影无法就位。点击打开检查器查看说明。`;
+        actionLabel = '目标位置被占用。打开详情查看';
+        tooltip = `${short}：目标位置被占用，投影无法就位。点击打开详情查看说明。`;
       }
       break;
     }
@@ -135,7 +135,12 @@ export function AgentBookmark({ agent, skillName, scopeName, state, pending, onA
         <span className="bookmark__label">{short}</span>
         {showGlobalTag ? <span className="bookmark__scope">全局</span> : null}
         {showNativeTag ? (
-          <span className="bookmark__scope bookmark__scope--native">
+          <span
+            className={cn(
+              'bookmark__scope',
+              state.effective?.via === 'agent-copy' ? 'bookmark__scope--copy' : 'bookmark__scope--native',
+            )}
+          >
             {state.effective?.via === 'agent-copy' ? '自带' : '原生'}
           </span>
         ) : null}

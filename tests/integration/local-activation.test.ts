@@ -105,7 +105,7 @@ describe('local discovery and activation lifecycle', () => {
     await expect(box.service.undo({ undoToken: result.undoToken! })).rejects.toMatchObject({ code: 'UNDO_EXPIRED' });
   });
 
-  it('keeps Agents and workspaces independent, while global activation reaches all workspaces', async () => {
+  it('keeps Agents independent across global and workspace scopes', async () => {
     await writeSkill(box.skillsDir, 'scope-skill');
     const snapshot = await box.service.scan();
     const skill = snapshot.skills.find((item) => item.name === 'scope-skill')!;
@@ -117,6 +117,7 @@ describe('local discovery and activation lifecycle', () => {
     const addedB = await box.service.addWorkspace({ path: projectB });
     const wsA = addedA.workspaceId;
     const wsB = addedB.workspaceId;
+    await box.service.adoptSkill({ skillId: skill.id });
 
     const globalClaude = await box.service.setActivation({
       skillId: skill.id,
@@ -125,15 +126,14 @@ describe('local discovery and activation lifecycle', () => {
       enabled: true,
     });
     expect(globalClaude.verified).toBe(true);
-    const beforeWorkspace = globalClaude.snapshot;
-    expect(beforeWorkspace.effective[skill.id]!['claude-code']![wsA]).toMatchObject({
+    expect(globalClaude.snapshot.effective[skill.id]!['claude-code']![wsA]).toMatchObject({
       visible: true,
       via: 'global',
       status: 'available',
     });
-    expect(beforeWorkspace.effective[skill.id]!['claude-code']![wsA]!.note).toContain('全局');
-    expect(beforeWorkspace.effective[skill.id]!['codex']![wsA]!.visible).toBe(false);
+    expect(globalClaude.snapshot.effective[skill.id]!['codex']![wsA]!.visible).toBe(false);
 
+    // Another Agent can be enabled in the workspace without affecting the global Agent.
     const workspaceOnly = await box.service.setActivation({
       skillId: skill.id,
       agentId: 'codex',
@@ -149,8 +149,9 @@ describe('local discovery and activation lifecycle', () => {
       via: 'workspace',
       status: 'available',
     });
-    expect(workspaceOnly.snapshot.effective[skill.id]!['codex']![wsB].visible).toBe(false);
-    expect(workspaceOnly.snapshot.effective[skill.id]!['codex']!.global.visible).toBe(false);
+    expect(workspaceOnly.snapshot.effective[skill.id]!['codex']![wsB]!.visible).toBe(false);
+    expect(workspaceOnly.snapshot.effective[skill.id]!['claude-code']!.global.visible).toBe(true);
+    expect(await pathExists(path.join(box.home, '.claude', 'skills', 'scope-skill'))).toBe(true);
 
     const disabled = await box.service.setActivation({
       skillId: skill.id,
@@ -160,51 +161,69 @@ describe('local discovery and activation lifecycle', () => {
     });
     expect(disabled.verified).toBe(true);
     expect(await pathExists(linkA)).toBe(false);
-    expect(await pathExists(skill.homePath)).toBe(true);
-    // Other Agent's global activation survives.
-    expect(await pathExists(path.join(box.home, '.claude', 'skills', 'scope-skill'))).toBe(true);
+    const managedHome = disabled.snapshot.skills.find((item) => item.id === skill.id)!.homePath;
+    expect(await pathExists(managedHome)).toBe(true);
     expect(disabled.snapshot.effective[skill.id]!['claude-code']![wsA]!.visible).toBe(true);
+
+    // Moving the global Agent into the workspace requires an explicit conflict replacement.
+    await expect(
+      box.service.setActivation({ skillId: skill.id, agentId: 'claude-code', scopeKey: wsA, enabled: true }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    const moved = await box.service.setActivation({
+      skillId: skill.id,
+      agentId: 'claude-code',
+      scopeKey: wsA,
+      enabled: true,
+      replaceConflicts: true,
+    });
+    expect(moved.verified).toBe(true);
+    expect(moved.snapshot.effective[skill.id]!['claude-code']![wsA]).toMatchObject({
+      visible: true,
+      via: 'workspace',
+      status: 'available',
+    });
+    expect(moved.snapshot.effective[skill.id]!['claude-code']!.global.visible).toBe(false);
+    expect(await pathExists(path.join(box.home, '.claude', 'skills', 'scope-skill'))).toBe(false);
+    expect(await pathExists(path.join(projectA, '.claude', 'skills', 'scope-skill'))).toBe(true);
   });
 
-  it('adopts an in-place skill from an Agent root and preserves availability through a link', async () => {
+  it('shows an in-place skill from an Agent root read-only, then adopts it on stop and undoes', async () => {
     const original = await writeSkill(path.join(box.home, '.claude', 'skills'), 'in-place', {
       files: { 'assets/data.txt': 'precious local content\n' },
     });
+    const originalReal = await fs.realpath(original);
     const before = await fs.readFile(path.join(original, 'SKILL.md'), 'utf8');
     const snapshot = await box.service.scan();
     const skill = snapshot.skills.find((item) => item.name === 'in-place')!;
     expect(skill).toBeDefined();
     expect(skill.origin).toBe('local');
-    expect(skill.homePath.startsWith(box.data)).toBe(true);
-    expect(skill.homePath).not.toBe(original);
-    const linkStat = await fs.lstat(original);
-    expect(linkStat.isSymbolicLink()).toBe(true);
-    expect(await fs.realpath(original)).toBe(skill.homePath);
+    expect(skill.placement).toBe('in-place');
+    expect(skill.homePath).toBe(originalReal);
+    expect((await fs.lstat(original)).isSymbolicLink()).toBe(false);
     expect(await fs.readFile(path.join(original, 'SKILL.md'), 'utf8')).toBe(before);
-    expect(await fs.readFile(path.join(skill.homePath, 'assets', 'data.txt'), 'utf8')).toBe(
-      'precious local content\n',
-    );
-    const activation = findActivation(snapshot, skill.id, 'claude-code', 'global')!;
-    expect(activation.status).toBe('active');
-    expect(activation.targets[0]?.createdBy).toBe('app');
+    expect(snapshot.activations.filter((item) => item.skillId === skill.id)).toHaveLength(0);
     expect(snapshot.effective[skill.id]!['claude-code']!.global).toMatchObject({
       visible: true,
-      via: 'global',
+      status: 'available',
+      via: 'native',
     });
 
-    const disabled = await box.service.setActivation({
-      skillId: skill.id,
-      agentId: 'claude-code',
-      scopeKey: 'global',
-      enabled: false,
-    });
-    expect(disabled.verified).toBe(true);
+    // Stopping the native Agent moves the Home into the managed library and turns it off.
+    const adopted = await box.service.adoptSkill({ skillId: skill.id, agentId: 'claude-code' });
+    expect(adopted.verified).toBe(true);
+    const after = adopted.snapshot.skills.find((item) => item.id === skill.id)!;
+    expect(after.placement).toBe('managed');
+    expect(after.homePath.startsWith(box.data)).toBe(true);
     expect(await pathExists(original)).toBe(false);
-    expect(await pathExists(path.join(skill.homePath, 'SKILL.md'))).toBe(true);
-    // The adopted local skill is still discovered in the managed library.
-    const afterDisable = (await box.service.scan()).skills.find((item) => item.name === 'in-place');
-    expect(afterDisable?.homePath).toBe(skill.homePath);
-    expect(disabled.snapshot.effective[skill.id]!['claude-code']!.global.visible).toBe(false);
+    expect(adopted.snapshot.effective[skill.id]!['claude-code']!.global.visible).toBe(false);
+
+    const undone = await box.service.undo({ undoToken: adopted.undoToken! });
+    expect(undone.verified).toBe(true);
+    expect(undone.snapshot.skills.find((item) => item.id === skill.id)).toMatchObject({
+      placement: 'in-place',
+      homePath: originalReal,
+    });
+    expect(await fs.readFile(path.join(original, 'assets', 'data.txt'), 'utf8')).toBe('precious local content\n');
   });
 
   it('respects a pre-existing link in an Agent root and removes it only on explicit disable', async () => {
@@ -473,6 +492,8 @@ describe('workspace lifecycle and custom Agents', () => {
     const added = await box.service.addWorkspace({ path: project });
     const ws = added.workspaceId;
     const workSkill = added.snapshot.skills.find((item) => item.name === 'work-skill')!;
+    const adopted = await box.service.adoptSkill({ skillId: workSkill.id });
+    expect(adopted.verified).toBe(true);
     const claudeEnabled = await box.service.setActivation({
       skillId: workSkill.id,
       agentId: 'claude-code',
@@ -500,7 +521,7 @@ describe('workspace lifecycle and custom Agents', () => {
     expect(await pathExists(codexLink)).toBe(false);
     expect(await pathExists(existingLink)).toBe(true);
     expect(await fs.realpath(existingLink)).toBe(await fs.realpath(existingHome));
-    expect(await pathExists(home)).toBe(true);
+    expect(await pathExists(home)).toBe(false);
     expect(await pathExists(existingHome)).toBe(true);
     expect(await fs.readFile(unmanagedFile, 'utf8')).toBe('not managed');
     expect(removed.snapshot.activations).toHaveLength(0);
@@ -531,27 +552,31 @@ describe('workspace lifecycle and custom Agents', () => {
     });
     expect(globalEnable.verified).toBe(true);
     expect(await pathExists(path.join(globalDir, 'custom-target'))).toBe(true);
-    const workspaceEnable = await box.service.setActivation({
+    const adopted = await box.service.adoptSkill({ skillId: skill.id });
+    expect(adopted.verified).toBe(true);
+    const scoped = await box.service.setActivation({
       skillId: skill.id,
       agentId: added.agentId,
       scopeKey: ws,
       enabled: true,
+      replaceConflicts: true,
     });
-    expect(workspaceEnable.verified).toBe(true);
+    expect(scoped.verified).toBe(true);
     const projectLink = path.join(project, '.myagent', 'skills', 'custom-target');
     expect(await pathExists(projectLink)).toBe(true);
-    expect(workspaceEnable.snapshot.effective[skill.id]![added.agentId]![ws]).toMatchObject({
+    expect(scoped.snapshot.effective[skill.id]![added.agentId]![ws]).toMatchObject({
       visible: true,
       via: 'workspace',
     });
+    const managedHome = scoped.snapshot.skills.find((item) => item.id === skill.id)!.homePath;
 
     const removed = await box.service.removeCustomAgent({ agentId: added.agentId });
     expect(removed.snapshot.agents.some((agent) => agent.id === added.agentId)).toBe(false);
     expect(await pathExists(path.join(globalDir, 'custom-target'))).toBe(false);
     expect(await pathExists(projectLink)).toBe(false);
-    expect(await pathExists(skill.homePath)).toBe(true);
+    expect(await pathExists(managedHome)).toBe(true);
     expect(removed.snapshot.activations).toHaveLength(0);
-    expect(removed.removedLinks.length).toBe(2);
+    expect(removed.removedLinks.length).toBe(1);
   });
 
   it('validates custom Agent names and directories', async () => {

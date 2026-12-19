@@ -292,6 +292,94 @@ export async function restoreAdoptedDirectory(params: {
   await removeManagedHome(libraryDir, homeReal);
 }
 
+/**
+ * Move a real skill Home directory to a new place without rewriting content.
+ * Same-volume moves use rename; cross-volume moves copy into a staging
+ * directory, verify the manifest, publish the target and only then drop the
+ * source. On any failure the original directory stays (or is put back) at
+ * `sourceDir`.
+ */
+export async function relocateSkillHome(params: {
+  sourceDir: string;
+  targetDir: string;
+  libraryDir: string;
+}): Promise<void> {
+  const { sourceDir, targetDir, libraryDir } = params;
+  if (samePath(sourceDir, targetDir)) return;
+  const sourceStat = await fs.lstat(sourceDir).catch(() => null);
+  if (!sourceStat || !sourceStat.isDirectory() || sourceStat.isSymbolicLink()) {
+    throw new AppError('VALIDATION', '要迁移的技能本体不是真实目录。');
+  }
+  if (await pathExists(targetDir)) {
+    throw new AppError('CONFLICT', '目标位置已存在同名目录，无法迁移。');
+  }
+  const before = await buildManifestFromDirectory(sourceDir);
+  await ensureDir(path.dirname(targetDir));
+
+  let renamed = false;
+  try {
+    await fs.rename(sourceDir, targetDir);
+    renamed = true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== 'EXDEV') {
+      if (code === 'EEXIST' || code === 'ENOTEMPTY' || code === 'EPERM' || code === 'EACCES') {
+        if (await pathExists(targetDir)) {
+          throw new AppError('CONFLICT', '目标位置已存在同名目录，无法迁移。');
+        }
+      }
+      throw new AppError(
+        'FS_ERROR',
+        `无法迁移技能本体：${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  if (renamed) {
+    const after = await buildManifestFromDirectory(targetDir).catch(() => null);
+    if (!after || !manifestEquals(before, after)) {
+      await fs.rename(targetDir, sourceDir).catch(() => undefined);
+      throw new AppError('FS_ERROR', '迁移后的内容校验失败，已恢复原目录。');
+    }
+    return;
+  }
+
+  // Cross-volume: copy into staging, verify, publish, move the source aside,
+  // verify again, and only then delete the old copy.
+  const stagingRoot = path.join(libraryDir, '.staging');
+  await ensureDir(stagingRoot);
+  const staging = path.join(stagingRoot, `relocate-${crypto.randomBytes(6).toString('hex')}`);
+  const backup = path.join(
+    path.dirname(sourceDir),
+    `.skillshelf-relocate-${crypto.randomBytes(6).toString('hex')}.bak`,
+  );
+  let targetPublished = false;
+  let sourceMovedAside = false;
+  try {
+    await fs.cp(sourceDir, staging, { recursive: true, errorOnExist: true, force: false, dereference: false });
+    const staged = await buildManifestFromDirectory(staging);
+    if (!manifestEquals(before, staged)) {
+      throw new AppError('FS_ERROR', '复制后的技能内容校验失败，未改动原目录。');
+    }
+    await fs.rename(staging, targetDir);
+    targetPublished = true;
+    await fs.rename(sourceDir, backup);
+    sourceMovedAside = true;
+    const after = await buildManifestFromDirectory(targetDir).catch(() => null);
+    if (!after || !manifestEquals(before, after)) {
+      throw new AppError('FS_ERROR', '迁移后的内容校验失败，已恢复原目录。');
+    }
+  } catch (error) {
+    await removePathIfExists(staging);
+    if (sourceMovedAside) {
+      await fs.rename(backup, sourceDir).catch(() => undefined);
+    }
+    if (targetPublished) await removePathIfExists(targetDir);
+    throw error;
+  }
+  await removePathIfExists(backup);
+}
+
 export interface UpstreamWriteFile {
   path: string;
   content: Buffer;

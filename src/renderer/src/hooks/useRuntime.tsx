@@ -2,14 +2,20 @@ import { createContext, useContext } from 'react';
 import type {
   ActivationRequest,
   ActivationResult,
+  AdoptSkillRequest,
+  AdoptSkillResult,
+  AgentView,
   AppInfo,
+  BatchRemoveSkillsResult,
   IssueActionId,
   OpenPathRequest,
   RefreshResult,
   ScopeKey,
+  SkillView,
   Snapshot,
   ThemeSetting,
 } from '@shared/contracts';
+import type { MatrixCellState } from '../lib/derive';
 
 export type View = 'inventory' | 'sources' | 'settings';
 export type InventoryFilter = 'all' | 'enabled' | 'attention';
@@ -24,6 +30,7 @@ export interface Runtime {
   snapshot: Snapshot;
   app: AppInfo;
   view: View;
+  /** Scope view of the inventory (global or one workspace). */
   scopeKey: ScopeKey;
   isWide: boolean;
   selectedSkillId: string | null;
@@ -45,7 +52,13 @@ export interface Runtime {
 
   refreshAll(options?: { silent?: boolean }): Promise<RefreshResult | null>;
   setActivation(input: ActivationRequest): Promise<ActivationResult | null>;
+  adoptSkill(input: AdoptSkillRequest): Promise<AdoptSkillResult | null>;
+  removeSkill(skillId: string): Promise<BatchRemoveSkillsResult | null>;
   undoActivation(undoToken: string): Promise<ActivationResult | null>;
+  /** Bookmark click: enable/disable in the scope view, confirming conflicts or adoption when needed. */
+  toggleBookmarkActivation(skill: SkillView, agent: AgentView, scopeKey: ScopeKey): void;
+  /** Matrix cell click in the inspector: scoped enable/disable/move/adopt flows. */
+  activateMatrixCell(skill: SkillView, agent: AgentView, scopeKey: ScopeKey, cell: MatrixCellState): void;
   resolveIssue(issueId: string, action: IssueActionId): Promise<IssueResolution>;
   /** Re-scan real directories; with a skillId, report whether its blockers cleared. */
   recheck(skillId?: string, options?: { silent?: boolean }): Promise<Snapshot | null>;

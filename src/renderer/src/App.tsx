@@ -5,26 +5,36 @@ import { Toaster, toast } from 'sonner';
 import type {
   ActivationRequest,
   ActivationResult,
+  ActivationView,
+  AdoptSkillRequest,
+  AdoptSkillResult,
+  AgentView,
   AppInfo,
+  BatchRemoveSkillsResult,
   IssueActionId,
   OpenPathRequest,
   RefreshResult,
   ScopeKey,
+  SkillView,
   Snapshot,
   ThemeSetting,
 } from '@shared/contracts';
 import { api, errorMessage, hasBridge } from './lib/api';
 import { cn } from './lib/cn';
-import { activationKey, collectAttentions, issueActionKey, sourceIssuesForSkill } from './lib/derive';
+import {
+  activationKey,
+  collectAttentions,
+  conflictingRelationsFor,
+  getBookmarkState,
+  issueActionKey,
+  scopeLabel,
+  sourceIssuesForSkill,
+  type MatrixCellState,
+} from './lib/derive';
 import { refreshAllToast, showToneToast } from './lib/toast';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { useThemeSetting } from './hooks/useThemeSetting';
-import {
-  RuntimeContext,
-  type IssueResolution,
-  type Runtime,
-  type View,
-} from './hooks/useRuntime';
+import { RuntimeContext, type IssueResolution, type Runtime, type View } from './hooks/useRuntime';
 import { TitleBar } from './components/TitleBar';
 import { Sidebar } from './components/Sidebar';
 import { Inventory } from './components/Inventory';
@@ -35,8 +45,14 @@ import { CommandPalette } from './components/CommandPalette';
 import { AddSourceDialog } from './components/AddSourceDialog';
 import { AddWorkspaceDialog } from './components/AddWorkspaceDialog';
 import { BootErrorScreen, BootScreen } from './components/BootScreen';
+import { ConfirmDialog } from './components/ConfirmDialog';
 
 type BootState = 'loading' | 'ready' | 'error';
+
+type FlowDialog =
+  | { kind: 'adopt-stop'; skill: SkillView; agent: AgentView; scopeKey: ScopeKey }
+  | { kind: 'adopt-enable'; skill: SkillView; agent: AgentView; scopeKey: ScopeKey; conflicts: ActivationView[] }
+  | { kind: 'move'; skill: SkillView; agent: AgentView; scopeKey: ScopeKey; fromScopes: ScopeKey[] };
 
 function hasOpenOverlay(): boolean {
   return Boolean(
@@ -79,6 +95,9 @@ export default function App() {
   const [pendingIssueActions, setPendingIssueActions] = useState<ReadonlySet<string>>(new Set());
   const [themeOverride, setThemeOverride] = useState<ThemeSetting | null>(null);
   const [themePending, setThemePending] = useState(false);
+  const [flowDialog, setFlowDialog] = useState<FlowDialog | null>(null);
+  const [flowBusy, setFlowBusy] = useState(false);
+  const [flowError, setFlowError] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const mainRef = useRef<HTMLElement>(null);
@@ -132,18 +151,27 @@ export default function App() {
   // Drop selections that no longer exist after a background snapshot.
   useEffect(() => {
     if (!snapshot) return;
-    if (scopeKey !== 'global' && !snapshot.workspaces.some((workspace) => workspace.id === scopeKey)) {
-      setScopeKey('global');
-    }
     if (selectedSkillId && !snapshot.skills.some((skill) => skill.id === selectedSkillId)) {
       setSelectedSkillId(null);
     }
-  }, [snapshot, scopeKey, selectedSkillId]);
+  }, [snapshot, selectedSkillId]);
 
-  // Each view and scope starts at the top of the shelf.
+  // Fall back to the global scope when the selected workspace disappears.
+  useEffect(() => {
+    if (!snapshot) return;
+    if (scopeKey !== 'global' && !snapshot.workspaces.some((workspace) => workspace.id === scopeKey)) {
+      setScopeKey('global');
+    }
+  }, [snapshot, scopeKey]);
+
+  // Each view starts at the top of the shelf.
   useEffect(() => {
     mainRef.current?.scrollTo({ top: 0 });
-  }, [view, scopeKey]);
+  }, [view]);
+
+  const setScope = useCallback((next: ScopeKey) => {
+    setScopeKey(next);
+  }, []);
 
   const setTheme = useCallback(
     async (theme: ThemeSetting): Promise<void> => {
@@ -168,11 +196,6 @@ export default function App() {
   const goToView = useCallback((next: View) => {
     setView(next);
     if (next !== 'inventory') setSelectedSkillId(null);
-  }, []);
-
-  const setScope = useCallback((next: ScopeKey) => {
-    setScopeKey(next);
-    setView('inventory');
   }, []);
 
   const openSkill = useCallback((skillId: string) => {
@@ -240,7 +263,7 @@ export default function App() {
         if (result.verified && (result.outcome === 'active' || result.outcome === 'inactive')) {
           toast.success(result.message?.trim() || '已撤销上一步操作');
         } else if (result.outcome === 'broken' || result.outcome === 'blocked') {
-          toast.error(result.message?.trim() || '撤销后状态异常，请打开检查器查看');
+          toast.error(result.message?.trim() || '撤销后状态异常');
         } else {
           toast.warning(result.message?.trim() || '已撤销，但生效状态需要留意');
         }
@@ -257,37 +280,23 @@ export default function App() {
     async (input: ActivationRequest): Promise<ActivationResult | null> => {
       const key = activationKey(input.skillId, input.agentId, input.scopeKey);
       setPendingActivations((prev) => new Set(prev).add(key));
-      const before = snapshotRef.current;
-      const previousRelation = before?.activations.find(
-        (item) =>
-          item.skillId === input.skillId && item.agentId === input.agentId && item.scopeKey === input.scopeKey,
-      );
       try {
         const result = await api.setActivation(input);
         adopt(result.snapshot);
-
         const current = snapshotRef.current;
         const agent = current?.agents.find((item) => item.id === input.agentId);
         const skill = current?.skills.find((item) => item.id === input.skillId);
-        const relation =
-          current?.activations.find(
-            (item) =>
-              item.skillId === input.skillId && item.agentId === input.agentId && item.scopeKey === input.scopeKey,
-          ) ?? previousRelation;
-        const scopeName =
-          input.scopeKey === 'global'
-            ? '全局'
-            : (current?.workspaces.find((item) => item.id === input.scopeKey)?.name ?? '工作区');
+        const relation = current?.activations.find(
+          (item) => item.skillId === input.skillId && item.agentId === input.agentId && item.scopeKey === input.scopeKey,
+        );
+        const scopeName = current ? scopeLabel(current, input.scopeKey) : '工作区';
         const fallback = `${agent?.name ?? 'Agent'} · ${scopeName}：${
           input.enabled ? '启用' : '停用'
         }「${skill?.name ?? '技能'}」`;
         const title = result.message?.trim() || fallback;
-        const context = `${skill?.name ?? '技能'} · ${agent?.name ?? 'Agent'} · ${scopeName}`;
-        // Blast-radius feedback: say where the link was written/removed and when
-        // the Agent is expected to pick the change up, using the verified view.
         const targetPaths = [...new Set((relation?.targets ?? []).map((target) => target.displayPath))];
         const description = [
-          context,
+          `${skill?.name ?? '技能'} · ${agent?.name ?? 'Agent'} · ${scopeName}`,
           targetPaths.length > 0 ? `${input.enabled ? '写入' : '移除'} ${targetPaths.join('、')}` : null,
           agent?.effectiveWhen ? `生效：${agent.effectiveWhen}` : null,
         ]
@@ -296,7 +305,7 @@ export default function App() {
         const undoToken = result.undoToken;
         const options = {
           description,
-          duration: 8000,
+          duration: 9000,
           ...(undoToken
             ? {
                 action: {
@@ -308,14 +317,9 @@ export default function App() {
               }
             : {}),
         };
-
-        if (result.outcome === 'broken' || result.outcome === 'blocked') {
-          toast.error(title, options);
-        } else if (!result.verified || result.outcome === 'partial') {
-          toast.warning(title, options);
-        } else {
-          toast.success(title, options);
-        }
+        if (result.outcome === 'broken' || result.outcome === 'blocked') toast.error(title, options);
+        else if (!result.verified || result.outcome === 'partial') toast.warning(title, options);
+        else toast.success(title, options);
         return result;
       } catch (error) {
         toast.error('操作没有完成', { description: errorMessage(error) });
@@ -330,6 +334,341 @@ export default function App() {
     },
     [adopt, undoActivation],
   );
+
+  const adoptSkill = useCallback(
+    async (input: AdoptSkillRequest): Promise<AdoptSkillResult | null> => {
+      const key = `adopt:${input.skillId}`;
+      setPendingActivations((prev) => new Set(prev).add(key));
+      try {
+        const result = await api.adoptSkill(input);
+        adopt(result.snapshot);
+        const moved = result.movedProjections.map((item) => `${item.agentName} ${item.displayPath}`);
+        const description = [
+          `本体 ${result.originDisplayPath} → ${result.managedHomeDisplayPath}`,
+          moved.length > 0 ? `保持启用并改指：${moved.join('、')}` : null,
+        ]
+          .filter((part): part is string => Boolean(part))
+          .join(' · ');
+        const undoToken = result.undoToken;
+        const options = {
+          description,
+          duration: 12000,
+          ...(undoToken
+            ? {
+                action: {
+                  label: '撤销',
+                  onClick: () => {
+                    void undoActivation(undoToken);
+                  },
+                },
+              }
+            : {}),
+        };
+        if (result.verified) toast.success(result.message, options);
+        else if (result.outcome === 'partial') toast.warning(result.message, options);
+        else toast.error(result.message, options);
+        return result;
+      } catch (error) {
+        toast.error('停用没有完成', { description: errorMessage(error) });
+        return null;
+      } finally {
+        setPendingActivations((prev) => {
+          const next = new Set(prev);
+          next.delete(key);
+          return next;
+        });
+      }
+    },
+    [adopt, undoActivation],
+  );
+
+  const removeSkill = useCallback(
+    async (skillId: string): Promise<BatchRemoveSkillsResult | null> => {
+      try {
+        const result = await api.batchRemoveSkills({ skillIds: [skillId] });
+        adopt(result.snapshot);
+        const item = result.results[0];
+        if (!item || item.outcome === 'failed') {
+          toast.error(item?.message || '移除没有完成');
+        } else if (item.outcome === 'skipped') {
+          toast.warning(item.message);
+        } else {
+          toast.success(item.message);
+        }
+        return result;
+      } catch (error) {
+        toast.error('移除没有完成', { description: errorMessage(error, '请稍后重试。') });
+        return null;
+      }
+    },
+    [adopt],
+  );
+
+  const requestEnable = useCallback(
+    (skill: SkillView, agent: AgentView, targetScope: ScopeKey) => {
+      const current = snapshotRef.current;
+      if (!current) return;
+      const conflicts = conflictingRelationsFor(current, skill.id, agent.id, targetScope);
+      setFlowError(null);
+      if (skill.placement === 'in-place' && targetScope !== skill.ownerScope) {
+        setFlowDialog({ kind: 'adopt-enable', skill, agent, scopeKey: targetScope, conflicts });
+        return;
+      }
+      if (conflicts.length > 0) {
+        setFlowDialog({
+          kind: 'move',
+          skill,
+          agent,
+          scopeKey: targetScope,
+          fromScopes: conflicts.map((item) => item.scopeKey),
+        });
+        return;
+      }
+      void setActivation({ skillId: skill.id, agentId: agent.id, scopeKey: targetScope, enabled: true });
+    },
+    [setActivation],
+  );
+
+  const toggleBookmarkActivation = useCallback(
+    (skill: SkillView, agent: AgentView, targetScope: ScopeKey) => {
+      const current = snapshotRef.current;
+      if (!current) return;
+      const state = getBookmarkState(current, skill.id, agent.id, targetScope);
+      if (state.kind === 'on') {
+        void setActivation({ skillId: skill.id, agentId: agent.id, scopeKey: targetScope, enabled: false });
+        return;
+      }
+      if (state.kind === 'off' || state.kind === 'inherited') {
+        requestEnable(skill, agent, targetScope);
+        return;
+      }
+      if (state.kind === 'native') {
+        if (skill.placement === 'in-place' && targetScope === skill.ownerScope) {
+          setFlowError(null);
+          setFlowDialog({ kind: 'adopt-stop', skill, agent, scopeKey: targetScope });
+        } else {
+          openSkill(skill.id);
+        }
+        return;
+      }
+      openSkill(skill.id);
+    },
+    [openSkill, requestEnable, setActivation],
+  );
+
+  const activateMatrixCell = useCallback(
+    (skill: SkillView, agent: AgentView, targetScope: ScopeKey, cell: MatrixCellState) => {
+      if (cell.click === 'enable' || cell.click === 'move') {
+        requestEnable(skill, agent, targetScope);
+        return;
+      }
+      if (cell.click === 'disable') {
+        void setActivation({ skillId: skill.id, agentId: agent.id, scopeKey: targetScope, enabled: false });
+        return;
+      }
+      if (cell.click === 'convert-native') {
+        setFlowError(null);
+        setFlowDialog({ kind: 'adopt-stop', skill, agent, scopeKey: targetScope });
+        return;
+      }
+      if (cell.click === 'native-info') {
+        const path = cell.effective?.winner?.displayPath ?? cell.effective?.shadowedBy?.displayPath;
+        if (cell.effective?.via === 'agent-copy') {
+          toast('读取项目自带副本', {
+            description:
+              cell.effective.note?.trim() ||
+              `${agent.name} 直接读取项目里的同名技能${path ? `（${path}）` : ''}，无需启用。`,
+          });
+        } else {
+          toast('原生可见，尚无激活记录', {
+            description: `${agent.name} 在 ${path ? `${path} ` : ''}原本就可见。SkillShelf 只维护自己创建的投影，这里不提供直接停用。`,
+          });
+        }
+        return;
+      }
+      if (cell.click === 'focus-attention') {
+        toast(cell.ariaLabel, { description: cell.tooltip });
+      }
+    },
+    [requestEnable, setActivation],
+  );
+
+  const undoAdoptEnable = useCallback(
+    async (params: {
+      undoToken: string;
+      skillId: string;
+      agentId: string;
+      scopeKey: ScopeKey;
+      restoreScopes: ScopeKey[];
+    }): Promise<void> => {
+      try {
+        try {
+          const disabled = await api.setActivation({
+            skillId: params.skillId,
+            agentId: params.agentId,
+            scopeKey: params.scopeKey,
+            enabled: false,
+          });
+          adopt(disabled.snapshot);
+        } catch {
+          // The new-scope activation may already be gone; adoption undo can still proceed.
+        }
+        const undone = await api.undo({ undoToken: params.undoToken });
+        adopt(undone.snapshot);
+        for (const oldScope of params.restoreScopes) {
+          try {
+            const restored = await api.setActivation({
+              skillId: params.skillId,
+              agentId: params.agentId,
+              scopeKey: oldScope,
+              enabled: true,
+            });
+            adopt(restored.snapshot);
+          } catch {
+            // Best effort: the adoption itself was already reverted.
+          }
+        }
+        if (undone.verified) toast.success(undone.message?.trim() || '已撤销');
+        else toast.warning(undone.message?.trim() || '已撤销，但生效状态需要留意');
+      } catch (error) {
+        toast.error('无法撤销', { description: errorMessage(error) });
+      }
+    },
+    [adopt],
+  );
+
+  const confirmFlow = useCallback(async (): Promise<void> => {
+    const dialog = flowDialog;
+    if (!dialog || flowBusy) return;
+    setFlowBusy(true);
+    setFlowError(null);
+    try {
+      if (dialog.kind === 'adopt-stop') {
+        const result = await adoptSkill({ skillId: dialog.skill.id, agentId: dialog.agent.id });
+        if (result) {
+          if (result.verified) setFlowDialog(null);
+          else setFlowError(result.message);
+        } else {
+          setFlowError('停用没有完成，请重试。');
+        }
+        return;
+      }
+      if (dialog.kind === 'move') {
+        const result = await setActivation({
+          skillId: dialog.skill.id,
+          agentId: dialog.agent.id,
+          scopeKey: dialog.scopeKey,
+          enabled: true,
+          replaceConflicts: true,
+        });
+        if (result && (result.verified || result.outcome === 'active' || result.outcome === 'partial')) {
+          setFlowDialog(null);
+        } else if (result) {
+          setFlowError(result.message);
+        } else {
+          setFlowError('操作没有完成，请重试。');
+        }
+        return;
+      }
+      // adopt-enable: move the in-place Home into the managed library, then enable in the new scope.
+      const pendingKey = `adopt:${dialog.skill.id}`;
+      setPendingActivations((prev) => new Set(prev).add(pendingKey));
+      try {
+        let adopted: AdoptSkillResult;
+        try {
+          adopted = await api.adoptSkill({ skillId: dialog.skill.id });
+          adopt(adopted.snapshot);
+        } catch (error) {
+          setFlowError(errorMessage(error));
+          return;
+        }
+        if (!adopted.verified) {
+          setFlowError(adopted.message);
+          return;
+        }
+        const rollbackAdoption = async (): Promise<string> => {
+          if (!adopted.undoToken) return '';
+          try {
+            const undone = await api.undo({ undoToken: adopted.undoToken });
+            adopt(undone.snapshot);
+            return ' 已恢复原状。';
+          } catch (undoError) {
+            return ` 恢复原状失败：${errorMessage(undoError)}`;
+          }
+        };
+        let enabled: ActivationResult;
+        try {
+          enabled = await api.setActivation({
+            skillId: dialog.skill.id,
+            agentId: dialog.agent.id,
+            scopeKey: dialog.scopeKey,
+            enabled: true,
+            ...(dialog.conflicts.length > 0 ? { replaceConflicts: true } : {}),
+          });
+          adopt(enabled.snapshot);
+        } catch (error) {
+          const rollbackNote = await rollbackAdoption();
+          setFlowError(`${errorMessage(error)}${rollbackNote}`);
+          return;
+        }
+        if (!enabled.verified) {
+          const rollbackNote = await rollbackAdoption();
+          setFlowError(`${enabled.message}${rollbackNote}`);
+          return;
+        }
+        const current = snapshotRef.current;
+        const targetScopeName = current ? scopeLabel(current, dialog.scopeKey) : '工作区';
+        const relation = current?.activations.find(
+          (item) =>
+            item.skillId === dialog.skill.id &&
+            item.agentId === dialog.agent.id &&
+            item.scopeKey === dialog.scopeKey,
+        );
+        const targetPaths = [...new Set((relation?.targets ?? []).map((target) => target.displayPath))];
+        const description = [
+          `本体 ${adopted.originDisplayPath} → ${adopted.managedHomeDisplayPath}`,
+          targetPaths.length > 0 ? `写入 ${targetPaths.join('、')}` : null,
+          dialog.agent.effectiveWhen ? `生效：${dialog.agent.effectiveWhen}` : null,
+        ]
+          .filter((part): part is string => Boolean(part))
+          .join(' · ');
+        const title = enabled.message?.trim() || `已为 ${dialog.agent.name} 在「${targetScopeName}」启用「${dialog.skill.name}」`;
+        const restoreScopes = dialog.conflicts.map((item) => item.scopeKey);
+        const undoToken = adopted.undoToken;
+        const options = {
+          description,
+          duration: 12000,
+          ...(undoToken
+            ? {
+                action: {
+                  label: '撤销',
+                  onClick: () => {
+                    void undoAdoptEnable({
+                      undoToken,
+                      skillId: dialog.skill.id,
+                      agentId: dialog.agent.id,
+                      scopeKey: dialog.scopeKey,
+                      restoreScopes,
+                    });
+                  },
+                },
+              }
+            : {}),
+        };
+        if (enabled.outcome === 'partial') toast.warning(title, options);
+        else toast.success(title, options);
+        setFlowDialog(null);
+      } finally {
+        setPendingActivations((prev) => {
+          const next = new Set(prev);
+          next.delete(pendingKey);
+          return next;
+        });
+      }
+    } finally {
+      setFlowBusy(false);
+    }
+  }, [adopt, adoptSkill, flowBusy, flowDialog, setActivation, undoAdoptEnable]);
 
   const resolveIssue = useCallback(
     async (issueId: string, action: IssueActionId): Promise<IssueResolution> => {
@@ -393,7 +732,9 @@ export default function App() {
         return next;
       } catch (error) {
         if (!options?.silent) {
-          toast.error('重新检查没有完成', { description: errorMessage(error, '读取当前文件夹时遇到问题，请稍后重试。') });
+          toast.error('重新检查没有完成', {
+            description: errorMessage(error, '读取当前文件夹时遇到问题，请稍后重试。'),
+          });
         }
         return null;
       }
@@ -480,7 +821,11 @@ export default function App() {
       openAddWorkspace: () => setAddWorkspaceOpen(true),
       refreshAll,
       setActivation,
+      adoptSkill,
+      removeSkill,
       undoActivation,
+      toggleBookmarkActivation,
+      activateMatrixCell,
       resolveIssue,
       recheck,
       openPath,
@@ -505,7 +850,11 @@ export default function App() {
     closeInspector,
     refreshAll,
     setActivation,
+    adoptSkill,
+    removeSkill,
     undoActivation,
+    toggleBookmarkActivation,
+    activateMatrixCell,
     resolveIssue,
     recheck,
     openPath,
@@ -526,6 +875,66 @@ export default function App() {
     ? (snapshot.skills.find((skill) => skill.id === selectedSkillId) ?? null)
     : null;
 
+  const flowCopy = (() => {
+    if (!flowDialog) return null;
+    const targetScopeName = scopeLabel(snapshot, flowDialog.scopeKey);
+    if (flowDialog.kind === 'adopt-stop') {
+      const managedPath =
+        flowDialog.skill.managedHomeDisplayPath ?? `受管库 library/local/${flowDialog.skill.name}`;
+      return {
+        kicker: '停用原位技能',
+        title: `停用 ${flowDialog.agent.name} 对「${flowDialog.skill.name}」的原位可见？`,
+        confirmLabel: '停用并纳入管理',
+        cancelLabel: '先不',
+        description: (
+          <>
+            这个技能原来直接放在 {flowDialog.agent.name} 能读到的目录里。停用会先把本体从{' '}
+            <code>{flowDialog.skill.homeDisplayPath}</code> 迁入 <code>{managedPath}</code>，
+            <strong>原位置不再保留真实文件夹</strong>；其他已启用的 Agent 链接会改指新位置。操作可以撤销。
+          </>
+        ),
+      };
+    }
+    if (flowDialog.kind === 'adopt-enable') {
+      const managedPath =
+        flowDialog.skill.managedHomeDisplayPath ?? `受管库 library/local/${flowDialog.skill.name}`;
+      const conflictsText =
+        flowDialog.conflicts.length > 0
+          ? `同时会停用${flowDialog.conflicts
+              .map((item) => `「${scopeLabel(snapshot, item.scopeKey)}」`)
+              .join('、')}的 ${flowDialog.agent.name}（移除对应投影），因为同一个 Agent 不能同时在全局和工作区启用。`
+          : '';
+      return {
+        kicker: '跨范围启用原位技能',
+        title: `在「${targetScopeName}」启用前先纳入管理「${flowDialog.skill.name}」？`,
+        confirmLabel: '纳入管理并启用',
+        cancelLabel: '先不',
+        description: (
+          <>
+            原位技能要加入原位置以外的范围，需要先把本体从 <code>{flowDialog.skill.homeDisplayPath}</code> 迁入{' '}
+            <code>{managedPath}</code>，<strong>原位置不再保留真实文件夹</strong>；其他已启用的 Agent
+            链接会改指新位置。{conflictsText}随后会为 {flowDialog.agent.name} 在「{targetScopeName}」启用。操作可以撤销。
+          </>
+        ),
+      };
+    }
+    const fromLabels = flowDialog.fromScopes
+      .map((item) => `「${scopeLabel(snapshot, item)}」`)
+      .join('、');
+    return {
+      kicker: '同一 Agent 不能同时在全局和工作区启用',
+      title: `把 ${flowDialog.agent.name} 从${fromLabels}移到「${targetScopeName}」启用？`,
+      confirmLabel: '停用原范围并在此启用',
+      cancelLabel: '先不',
+      description: (
+        <>
+          「{flowDialog.skill.name}」已在{fromLabels}为 {flowDialog.agent.name} 启用。确认后会先停用{fromLabels}的{' '}
+          {flowDialog.agent.name}（移除对应投影），再在「{targetScopeName}」启用；其他 Agent 不受影响。操作可以撤销。
+        </>
+      ),
+    };
+  })();
+
   return (
     <TooltipPrimitive.Provider delayDuration={280} skipDelayDuration={120}>
       <RuntimeContext.Provider value={runtime}>
@@ -542,7 +951,7 @@ export default function App() {
               {view === 'settings' ? <Settings /> : null}
             </main>
             {view === 'inventory' && selectedSkill && isWide ? (
-              <aside className="inspector-dock" aria-label={`「${selectedSkill.name}」的检查器`}>
+              <aside className="inspector-dock" aria-label={`「${selectedSkill.name}」的详情`}>
                 <Inspector key={selectedSkill.id} skill={selectedSkill} variant="dock" onClose={closeInspector} />
               </aside>
             ) : null}
@@ -558,9 +967,9 @@ export default function App() {
               <Dialog.Portal>
                 <Dialog.Overlay className="drawer-overlay" />
                 <Dialog.Content className="drawer-content">
-                  <Dialog.Title className="sr-only">{selectedSkill.name} · 检查器</Dialog.Title>
+                  <Dialog.Title className="sr-only">{selectedSkill.name} · 详情</Dialog.Title>
                   <Dialog.Description className="sr-only">
-                    查看技能的来源与版本、激活矩阵、需要留意的事项与路径诊断。按 Esc 关闭。
+                    查看技能状态与路径，或移除该技能。按 Esc 关闭。
                   </Dialog.Description>
                   <Inspector key={selectedSkill.id} skill={selectedSkill} variant="drawer" onClose={closeInspector} />
                 </Dialog.Content>
@@ -571,6 +980,22 @@ export default function App() {
           <AddSourceDialog open={addSourceOpen} onOpenChange={setAddSourceOpen} />
           <AddWorkspaceDialog open={addWorkspaceOpen} onOpenChange={setAddWorkspaceOpen} />
           <CommandPalette open={commandOpen} onOpenChange={setCommandOpen} />
+
+          <ConfirmDialog
+            open={flowDialog !== null}
+            onOpenChange={(open) => {
+              if (!open && !flowBusy) setFlowDialog(null);
+            }}
+            kicker={flowCopy?.kicker}
+            title={flowCopy?.title ?? ''}
+            tone="danger"
+            confirmLabel={flowCopy?.confirmLabel ?? '确认'}
+            cancelLabel={flowCopy?.cancelLabel ?? '先不'}
+            pending={flowBusy}
+            error={flowError}
+            onConfirm={() => void confirmFlow()}
+            description={flowCopy?.description ?? ''}
+          />
 
           <Toaster
             theme={resolvedTheme}

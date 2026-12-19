@@ -19,28 +19,27 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import type { AgentView, BatchSummary, SkillView, Snapshot } from '@shared/contracts';
+import type { AgentView, BatchSummary, ScopeKey, SkillView, Snapshot } from '@shared/contracts';
 import { api, errorMessage } from '../lib/api';
 import { cn } from '../lib/cn';
 import {
-  activationKey,
   borrowedGlobalSkillsForWorkspace,
   globallyEnabledSkills,
   ownedSkillsForScope,
   scopeLabel,
+  scopesOf,
   sortSkills,
   summarizeSkillScope,
   targetableAgents,
-  type BookmarkState,
   type SkillScopeSummary,
 } from '../lib/derive';
 import { formatRelative } from '../lib/format';
 import { useRuntime, type InventoryFilter } from '../hooks/useRuntime';
-import { Kbd } from './ui';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SkillRow } from './SkillRow';
 import { ShelfEmptyArt } from './EmptyArt';
 import { GlobalShelfPicker } from './GlobalShelfPicker';
+import { Kbd } from './ui';
 
 interface InventoryProps {
   searchRef: RefObject<HTMLInputElement | null>;
@@ -139,9 +138,7 @@ function buildGroups(skills: SkillView[], snapshot: Snapshot, isGlobal: boolean)
   }
 
   const sourceOrder = new Map(snapshot.sources.map((source, index) => [`source:${source.id}`, index]));
-  const ordered = orderedKeys
-    .map((key) => groups.get(key)!)
-    .filter(Boolean);
+  const ordered = orderedKeys.map((key) => groups.get(key)!).filter(Boolean);
   // Keep groups with visible skills only; source order first, local last.
   return ordered
     .filter((group) => group.skills.length > 0)
@@ -195,19 +192,21 @@ export function Inventory({ searchRef }: InventoryProps) {
     scopeKey,
     setScope,
     openAddSource,
+    openAddWorkspace,
     openPath,
-    setActivation,
     pendingActivations,
     openSkill,
     goToView,
     adopt,
+    toggleBookmarkActivation,
+    removeSkill,
   } = runtime;
 
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<InventoryFilter>('all');
   const [collapsed, setCollapsed] = useState<Set<string>>(() => readCollapsed());
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [batchScope, setBatchScope] = useState<string>(scopeKey);
+  const [batchScope, setBatchScope] = useState<ScopeKey>(scopeKey);
   const [batchAgents, setBatchAgents] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchResult, setBatchResult] = useState<BatchResultView | null>(null);
@@ -216,6 +215,9 @@ export function Inventory({ searchRef }: InventoryProps) {
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [singleRemoveTarget, setSingleRemoveTarget] = useState<{ skillId: string; name: string } | null>(null);
+  const [singleRemoving, setSingleRemoving] = useState(false);
+  const [singleRemoveError, setSingleRemoveError] = useState<string | null>(null);
 
   // A new scope is a fresh reading of the shelf: start from a clean view.
   useEffect(() => {
@@ -407,26 +409,6 @@ export function Inventory({ searchRef }: InventoryProps) {
     enabled: virtualize,
   });
 
-  const handleBookmark = (skill: SkillView, agent: AgentView, state: BookmarkState): void => {
-    if (state.kind === 'off') {
-      void setActivation({ skillId: skill.id, agentId: agent.id, scopeKey, enabled: true });
-      return;
-    }
-    if (state.kind === 'on') {
-      void setActivation({ skillId: skill.id, agentId: agent.id, scopeKey, enabled: false });
-      return;
-    }
-    if (state.kind === 'inherited') {
-      setScope('global');
-      toast('已切到全局作用域', {
-        description: `「${skill.name}」已为 ${agent.name} 全局启用。全局启用覆盖所有工作区，可以在这里停用或查看。`,
-      });
-      return;
-    }
-    // anomaly / native / blocked: open the inspector and explain; never fake a toggle.
-    openSkill(skill.id);
-  };
-
   const toggleAgentChoice = (id: string): void => {
     setBatchAgents((prev) => {
       const next = new Set(prev);
@@ -449,7 +431,7 @@ export function Inventory({ searchRef }: InventoryProps) {
       const result = await api.batchSetActivation({
         skillIds: selectedSkills.map((skill) => skill.id),
         agentIds,
-        scopeKey: batchScope,
+        scopeKey: isGlobal ? batchScope : scopeKey,
         enabled,
       });
       adopt(result.snapshot);
@@ -533,6 +515,19 @@ export function Inventory({ searchRef }: InventoryProps) {
     }
   };
 
+  const confirmSingleRemove = async (): Promise<void> => {
+    if (!singleRemoveTarget || singleRemoving) return;
+    setSingleRemoving(true);
+    setSingleRemoveError(null);
+    const result = await removeSkill(singleRemoveTarget.skillId);
+    setSingleRemoving(false);
+    if (result) {
+      setSingleRemoveTarget(null);
+    } else {
+      setSingleRemoveError('移除没有完成，请重试。');
+    }
+  };
+
   const skillRowFor = (skill: SkillView, virtualRow?: { index: number; start: number }) => {
     const summary = summaries.get(skill.id);
     if (!summary) return null;
@@ -544,13 +539,20 @@ export function Inventory({ searchRef }: InventoryProps) {
         agents={agents}
         snapshot={snapshot}
         scopeKey={scopeKey}
-        scopeName={scopeLabel(snapshot, scopeKey)}
+        scopeName={scopeName}
         summary={summary}
         selected={runtime.selectedSkillId === skill.id}
         pendingKeys={pendingActivations}
         onOpen={() => openSkill(skill.id)}
-        onBookmark={(agent, state) => handleBookmark(skill, agent, state)}
-        activationKeyFor={activationKey}
+        onAgentClick={(agent) => toggleBookmarkActivation(skill, agent, scopeKey)}
+        onRemove={
+          selectable
+            ? () => {
+                setSingleRemoveError(null);
+                setSingleRemoveTarget({ skillId: skill.id, name: skill.name });
+              }
+            : undefined
+        }
         selectedForBatch={selectable && selectedIds.has(skill.id)}
         onToggleSelect={selectable ? () => toggleSelectSkill(skill.id) : undefined}
         rowRef={virtualRow ? rowVirtualizer.measureElement : undefined}
@@ -571,6 +573,9 @@ export function Inventory({ searchRef }: InventoryProps) {
   };
 
   const renderRow = (row: TreeRow, virtualRow?: { index: number; start: number }) => {
+    if (row.kind === 'skill') {
+      return skillRowFor(row.skill, virtualRow);
+    }
     const style = virtualRow
       ? {
           position: 'absolute' as const,
@@ -580,12 +585,7 @@ export function Inventory({ searchRef }: InventoryProps) {
           transform: `translateY(${virtualRow.start - scrollMargin}px)`,
         }
       : undefined;
-    const virtualProps = virtualRow
-      ? { ref: rowVirtualizer.measureElement, 'data-index': virtualRow.index }
-      : {};
-    if (row.kind === 'skill') {
-      return skillRowFor(row.skill, virtualRow);
-    }
+    const virtualProps = virtualRow ? { ref: rowVirtualizer.measureElement, 'data-index': virtualRow.index } : {};
     const selectedCount = row.skillIds.filter((id) => selectedIds.has(id)).length;
     const allSelected = row.skillIds.length > 0 && selectedCount === row.skillIds.length;
     const someSelected = selectedCount > 0 && selectedCount < row.skillIds.length;
@@ -654,6 +654,8 @@ export function Inventory({ searchRef }: InventoryProps) {
   };
 
   const workspaceName = workspace?.name ?? scopeName;
+  const scopeOptions = useMemo(() => scopesOf(snapshot), [snapshot]);
+  const batchScopeLabel = isGlobal ? scopeLabel(snapshot, batchScope) : scopeName;
 
   return (
     <div className="view inventory">
@@ -663,14 +665,13 @@ export function Inventory({ searchRef }: InventoryProps) {
             <span className="overline__rule" aria-hidden="true" />
             技能库存 · {isGlobal ? '全局作用域' : '工作区作用域'}
           </p>
-          <h1 className="display-title">{isGlobal ? '技能库存' : workspaceName}</h1>
-          <p className="page-lede">
-            {isGlobal
-              ? '当前为全局作用域，只显示全局书库里的技能；在全局启用的技能对所有工作区生效。'
-              : `当前为「${workspaceName}」工作区，只显示项目自己的技能；目录原地读取，不改写项目文件。`}
-          </p>
+          <h1 className="display-title">技能库</h1>
         </div>
         <div className="page-head__actions">
+          <button type="button" className="btn btn--soft" onClick={openAddWorkspace}>
+            <FolderPlus size={15} strokeWidth={2} aria-hidden="true" />
+            添加工作区
+          </button>
           {isGlobal ? (
             <button type="button" className="btn btn--primary" onClick={openAddSource}>
               <Plus size={15} strokeWidth={2.2} aria-hidden="true" />
@@ -685,12 +686,37 @@ export function Inventory({ searchRef }: InventoryProps) {
         </div>
       </header>
 
+      <div className="scope-switch" role="group" aria-label="技能库范围视图">
+        {scopeOptions.map((option) => {
+          const active = option.key === scopeKey;
+          const count = ownedSkillsForScope(snapshot, option.key).length;
+          return (
+            <button
+              key={option.key}
+              type="button"
+              className={cn('scope-switch__item', active && 'is-active')}
+              aria-pressed={active}
+              title={option.workspace?.displayPath}
+              onClick={() => setScope(option.key)}
+            >
+              {option.isGlobal ? (
+                <LibraryBig size={14} strokeWidth={1.8} aria-hidden="true" />
+              ) : (
+                <Folder size={14} strokeWidth={1.8} aria-hidden="true" />
+              )}
+              <span className="scope-switch__label">{option.label}</span>
+              <span className="scope-switch__count" aria-label={`${count} 个技能`}>
+                {count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
       {!isGlobal && inheritedGlobal.length > 0 ? (
         <div className="notice notice--banner workspace-inherit-note" role="status">
           <Info size={16} strokeWidth={1.8} aria-hidden="true" />
-          <span className="notice__text">
-            另有 {inheritedGlobal.length} 个全局启用的技能对所有工作区生效。
-          </span>
+          <span className="notice__text">另有 {inheritedGlobal.length} 个全局启用的技能对所有工作区生效。</span>
           <button type="button" className="btn btn--soft btn--sm" onClick={() => setScope('global')}>
             查看全局
           </button>
@@ -702,7 +728,7 @@ export function Inventory({ searchRef }: InventoryProps) {
           <section className="empty-state empty-state--inventory" aria-labelledby="empty-shelf-title">
             <ShelfEmptyArt className="empty-state__art" />
             <h2 id="empty-shelf-title" className="empty-state__title">
-              全局书库还空着
+              技能库还空着
             </h2>
             <p className="empty-state__text">
               从 GitHub 添加一个远端来源，或把自写技能放进本地目录，它们会自动出现在这里。
@@ -720,10 +746,13 @@ export function Inventory({ searchRef }: InventoryProps) {
                 <FolderPlus size={15} strokeWidth={1.8} aria-hidden="true" />
                 打开本地目录
               </button>
+              <button type="button" className="btn btn--quiet" onClick={openAddWorkspace}>
+                <FolderPlus size={15} strokeWidth={1.8} aria-hidden="true" />
+                添加工作区
+              </button>
             </div>
             <p className="empty-state__hint">
-              默认会扫描 <code>{app.defaultLocalDirDisplay}</code>：把自写技能放进{' '}
-              <code>&lt;name&gt;/SKILL.md</code> 就会被自动发现。内容只读托管，不会被改写。工作区项目里的技能只在各自的工作区书架中显示。
+              默认会扫描 <code>{app.defaultLocalDirDisplay}</code>，也会读取已注册工作区项目里的 Agent 技能目录；扫描只登记，不改写文件。
             </p>
           </section>
         ) : (
@@ -810,6 +839,9 @@ export function Inventory({ searchRef }: InventoryProps) {
               >
                 全部折叠
               </button>
+              <button type="button" className="btn btn--quiet btn--sm" onClick={() => void runtime.recheck()}>
+                重新检查
+              </button>
             </div>
 
             <div className="inventory-tools__bottom">
@@ -872,7 +904,7 @@ export function Inventory({ searchRef }: InventoryProps) {
                   {agents.length === 0 ? (
                     <span className="muted-text">没有可用的 Agent，只能批量移除。</span>
                   ) : (
-                    agents.map((agent) => {
+                    agents.map((agent: AgentView) => {
                       const on = batchAgents.has(agent.id);
                       return (
                         <button
@@ -959,7 +991,7 @@ export function Inventory({ searchRef }: InventoryProps) {
               <span className="empty-state__sigil" aria-hidden="true">
                 <Search size={19} strokeWidth={1.6} />
               </span>
-              <p className="empty-state__small-title">这一格暂时没有书</p>
+              <p className="empty-state__small-title">没有符合条件的技能</p>
               <p className="empty-state__text">
                 没有找到
                 {query.trim() ? `匹配「${query.trim()}」的` : '符合当前筛选的'}技能。换个词，或放宽筛选试试。
@@ -1017,6 +1049,14 @@ export function Inventory({ searchRef }: InventoryProps) {
                 </button>
               </>
             ) : null}
+            {isGlobal && total > 0 ? (
+              <>
+                <span className="inventory-foot__sep" aria-hidden="true">
+                  ·
+                </span>
+                <span>批量作用域：{batchScopeLabel}</span>
+              </>
+            ) : null}
           </div>
         </>
       )}
@@ -1029,9 +1069,30 @@ export function Inventory({ searchRef }: InventoryProps) {
       />
 
       <ConfirmDialog
+        open={singleRemoveTarget !== null}
+        onOpenChange={(open) => {
+          if (!open && !singleRemoving) setSingleRemoveTarget(null);
+        }}
+        kicker="移除技能"
+        title={`从技能库移除「${singleRemoveTarget?.name ?? ''}」？`}
+        tone="danger"
+        confirmLabel={singleRemoving ? '正在移除…' : '移除'}
+        cancelLabel="取消"
+        pending={singleRemoving}
+        error={singleRemoveError}
+        onConfirm={() => void confirmSingleRemove()}
+        description={
+          <>
+            移除会撤掉已启用的链接并把技能从技能库拿掉，以后不再自动收录。远端技能会删除受管副本；
+            本地技能会保留文件（已纳入管理的会尽量放回原目录，否则留在库里并给出路径），不会删除你的文件。
+          </>
+        }
+      />
+
+      <ConfirmDialog
         open={removeOpen}
         onOpenChange={(open) => {
-          if (!open) setRemoveOpen(false);
+          if (!open && !removing) setRemoveOpen(false);
         }}
         kicker="批量移除"
         title={`从书架移除 ${removeLocalChanges ? selectedSkills.length : selectedSkills.length - dirtySelected.length} 个技能？`}

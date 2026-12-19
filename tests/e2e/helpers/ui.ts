@@ -20,19 +20,23 @@ export async function openNav(page: Page, label: string): Promise<void> {
 
 export async function selectScope(page: Page, label: string): Promise<void> {
   await page
-    .locator('.scope-item')
-    .filter({ has: page.locator('.scope-item__name', { hasText: exact(label) }) })
+    .locator('.scope-switch__item')
+    .filter({ has: page.locator('.scope-switch__label', { hasText: exact(label) }) })
     .click();
-  await expect(page.locator('.display-title')).toBeVisible();
+  await expect(page.locator('.scope-switch__item[aria-pressed="true"]')).toContainText(label);
 }
 
 export async function addWorkspace(page: Page, workspacePath: string, name: string): Promise<void> {
-  await page.locator('.scope-add').click();
+  const openButton =
+    (await page.locator('.page-head__actions').getByRole('button', { name: '添加工作区' }).count()) > 0
+      ? page.locator('.page-head__actions').getByRole('button', { name: '添加工作区' })
+      : page.getByRole('button', { name: '添加工作区' }).first();
+  await openButton.click();
   const dialog = page.getByRole('dialog', { name: '添加工作区' });
   await expect(dialog).toBeVisible();
   await dialog.locator('#workspace-path').fill(workspacePath);
   await dialog.locator('#workspace-name').fill(name);
   await dialog.getByRole('button', { name: '添加工作区', exact: true }).click();
   await expect(dialog).toBeHidden();
-  await expect(page.locator('.display-title')).toHaveText(name);
+  await expect(page.locator('.scope-switch__item[aria-pressed="true"]')).toContainText(name);
 }

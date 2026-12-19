@@ -124,20 +124,34 @@ export interface DuplicatePath {
   displayPath: string;
 }
 
+export type SkillPlacement = 'in-place' | 'managed';
+
 export interface SkillView {
   id: string;
   name: string;
   description: string;
   origin: Origin;
   /**
-   * Shelf this skill belongs to: `'global'` for the global shelf, or a
-   * workspace id for a skill living in that project's Agent directories.
-   * Workspace skills are indexed in place and can only be activated in their
-   * owning workspace.
+   * Owner scope of the skill (`global` or the workspace that owns its files).
+   * Activation scopes are independent of ownership and are derived from
+   * `Snapshot.activations`.
    */
   ownerScope: ScopeKey;
+  /** `in-place`: discovered where it sits, nothing was moved or linked. `managed`: stored in SkillShelf's library. */
+  placement: SkillPlacement;
   homePath: string;
   homeDisplayPath: string;
+  /**
+   * Legacy workspace-home marker kept for compatibility with older managed
+   * workspace records.
+   */
+  managedHome?: boolean;
+  /**
+   * Workspace skills only: where the managed Home lives (or would live after
+   * native adoption), under the app data library namespace for the workspace.
+   */
+  managedHomePath?: string;
+  managedHomeDisplayPath?: string;
   remote?: RemoteInfo;
   status: SkillStatus;
   statusLabel: string;
@@ -248,6 +262,12 @@ export interface ActivationRequest {
   agentId: string;
   scopeKey: ScopeKey;
   enabled: boolean;
+  /**
+   * When enabling would put the same (skill × Agent) in both global and a
+   * workspace, confirm the one-step move: disable the conflicting scope(s)
+   * and enable this one. Without it the backend rejects with `CONFLICT`.
+   */
+  replaceConflicts?: boolean;
 }
 
 export interface ActivationResult {
@@ -262,7 +282,51 @@ export interface UndoRequest {
   undoToken: string;
 }
 
+/**
+ * Stop native visibility of a workspace skill for one Agent by moving its Home
+ * into SkillShelf's managed library, then repointing existing projections.
+ */
+export interface ConvertNativeSkillRequest {
+  skillId: string;
+  agentId: string;
+  scopeKey: ScopeKey;
+}
+
+export interface ConvertedProjectionView {
+  agentId: string;
+  agentName: string;
+  path: string;
+  displayPath: string;
+}
+
+export interface ConvertNativeSkillResult extends ActivationResult {
+  originPath: string;
+  originDisplayPath: string;
+  managedHomePath: string;
+  managedHomeDisplayPath: string;
+  movedProjections: ConvertedProjectionView[];
+}
+
 export type BatchItemOutcome = 'ok' | 'skipped' | 'failed';
+
+/**
+ * Take an in-place skill under management: move its Home into SkillShelf's
+ * library so its visibility becomes link-controlled and it can be enabled in
+ * any scope. With `agentId`, also turn that Agent off after adoption (the
+ * "停用" action on a native Agent).
+ */
+export interface AdoptSkillRequest {
+  skillId: string;
+  agentId?: string;
+}
+
+export interface AdoptSkillResult extends ActivationResult {
+  originPath: string;
+  originDisplayPath: string;
+  managedHomePath: string;
+  managedHomeDisplayPath: string;
+  movedProjections: ConvertedProjectionView[];
+}
 
 export interface BatchSummary {
   ok: number;
@@ -643,6 +707,8 @@ export const IPC_CHANNELS = {
   batchSetActivation: 'skillshelf:batch-set-activation',
   batchRemoveSkills: 'skillshelf:batch-remove-skills',
   setActivation: 'skillshelf:set-activation',
+  convertNativeSkill: 'skillshelf:convert-native-skill',
+  adoptSkill: 'skillshelf:adopt-skill',
   undo: 'skillshelf:undo',
   resolveIssue: 'skillshelf:resolve-issue',
   addWorkspace: 'skillshelf:add-workspace',
@@ -671,6 +737,8 @@ export interface SkillshelfApi {
   removeSource(input: RemoveSourceRequest): Promise<IpcResult<MutationResult>>;
   installSourceSkills(input: InstallSourceSkillsRequest): Promise<IpcResult<InstallSourceResult>>;
   setActivation(input: ActivationRequest): Promise<IpcResult<ActivationResult>>;
+  convertNativeSkill(input: ConvertNativeSkillRequest): Promise<IpcResult<ConvertNativeSkillResult>>;
+  adoptSkill(input: AdoptSkillRequest): Promise<IpcResult<AdoptSkillResult>>;
   batchSetActivation(input: BatchActivationRequest): Promise<IpcResult<BatchActivationResult>>;
   batchRemoveSkills(input: BatchRemoveSkillsRequest): Promise<IpcResult<BatchRemoveSkillsResult>>;
   undo(input: UndoRequest): Promise<IpcResult<ActivationResult>>;

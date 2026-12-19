@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
-import { createE2EEnvironment, launchApp, seedLocalSkill, waitForInventory, type E2ESession } from './helpers/app';
+import { createE2EEnvironment, launchApp, readSnapshot, seedLocalSkill, waitForInventory, type E2ESession } from './helpers/app';
 import { addWorkspace, skillRow } from './helpers/ui';
 import { writeSkill } from '../helpers/fixtures';
 
@@ -12,7 +12,7 @@ test.afterEach(async () => {
   session = null;
 });
 
-test('first run shows the real local inventory and enables a skill in one step', async () => {
+test('first run shows one inventory and enables one Agent in one click, with undo', async () => {
   const env = await createE2EEnvironment();
   await seedLocalSkill(env, 'quiet-notes', {
     description: 'Calm meeting notes for the first run.',
@@ -21,121 +21,109 @@ test('first run shows the real local inventory and enables a skill in one step',
   session = await launchApp(env);
   const { page } = session;
   await page.waitForSelector('.app-shell');
-  await expect(page.getByRole('heading', { name: '技能库存' })).toBeVisible();
-  await expect(page.getByText('quiet-notes', { exact: true })).toBeVisible();
+  await waitForInventory(page, 1);
+  await expect(page.getByRole('heading', { name: '技能库', exact: true })).toBeVisible();
+  await expect(page.locator('.scope-switch__item[aria-pressed="true"]')).toContainText('全局');
+  const row = skillRow(page, 'quiet-notes');
+  await expect(row).toContainText('原位');
   await expect(page.locator('.result-count')).toHaveText('共 1 个技能');
 
-  const bookmark = page.getByRole('button', { name: /Claude · quiet-notes：未启用/ });
-  await expect(bookmark).toBeVisible();
-  await bookmark.click();
-  await expect(page.getByRole('button', { name: /Claude · quiet-notes：已启用并验证生效/ })).toBeVisible();
-  await expect(page.getByText(/已为 Claude Code 在全局启用/)).toBeVisible();
-  // The toast states the actual location written and the declared effective time.
-  const toast = page.locator('[data-sonner-toast]').filter({ hasText: '已为 Claude Code 在全局启用' });
-  await expect(toast).toContainText('~/.claude/skills/quiet-notes');
-  await expect(toast).toContainText('生效：新会话启动时');
-
-  // The link must really exist on disk between the isolated home and the managed Home.
+  // Everything stays in place: no link or copy exists before the user acts.
+  const original = path.join(env.skillsDir, 'quiet-notes');
+  expect((await fs.lstat(original)).isDirectory()).toBe(true);
   const target = path.join(env.home, '.claude', 'skills', 'quiet-notes');
-  const stat = await fs.lstat(target);
-  expect(stat.isSymbolicLink()).toBe(true);
-  expect(await fs.realpath(target)).toBe(path.join(env.skillsDir, 'quiet-notes'));
-  expect(await fs.readFile(path.join(env.skillsDir, 'quiet-notes', 'SKILL.md'), 'utf8')).toContain('quiet-notes');
-
-  // Undo from the toast reverses both the UI relation and the real link.
-  await page.getByRole('button', { name: '撤销' }).click();
-  await expect(page.getByRole('button', { name: /Claude · quiet-notes：未启用/ })).toBeVisible();
   await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
 
-  // Selecting the row opens the adaptive inspector with its activation matrix.
-  await page.locator('.skill-row__main').click();
-  await expect(page.getByRole('complementary', { name: /quiet-notes.*检查器/ })).toBeVisible();
-  await expect(page.getByRole('heading', { name: /quiet-notes/ })).toBeVisible();
+  const bookmark = row.getByRole('button', { name: /Claude · quiet-notes：未启用。点击在「全局」启用/ });
+  await expect(bookmark).toBeVisible();
+  await expect(row.getByRole('button', { name: /DSH · quiet-notes：原位可见，尚无激活记录/ })).toBeVisible();
+  await bookmark.click();
+  await expect(row.getByRole('button', { name: /Claude · quiet-notes：已启用并验证生效。点击停用/ })).toBeVisible();
+  const toast = page.locator('[data-sonner-toast]').filter({ hasText: '已为 Claude Code 在全局启用「quiet-notes」' });
+  await expect(toast).toContainText('~/.claude/skills/quiet-notes');
+  const stat = await fs.lstat(target);
+  expect(stat.isSymbolicLink()).toBe(true);
+  expect(await fs.realpath(target)).toBe(await fs.realpath(original));
+
+  await toast.getByRole('button', { name: '撤销' }).click();
+  await expect(row.getByRole('button', { name: /Claude · quiet-notes：未启用。点击在「全局」启用/ })).toBeVisible();
+  await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+
+  await row.locator('.skill-row__main').click();
+  await expect(page.getByRole('complementary', { name: /quiet-notes.*详情/ })).toBeVisible();
   expect(session.errors).toEqual([]);
 });
 
-test('explains a same-name skill that takes precedence in plain language', async () => {
+test('removes a skill straight from its row without touching the original folder', async () => {
   const env = await createE2EEnvironment();
-  await seedLocalSkill(env, 'get-me', { description: 'A local copy of the get-me skill.' });
-  await writeSkill(path.join(env.home, '.dsh', 'skills'), 'get-me', {
-    description: 'An existing copy that DSH reads first.',
-  });
+  await seedLocalSkill(env, 'no-longer-needed', { description: 'An unwanted local skill.' });
   session = await launchApp(env);
   const { page } = session;
   await waitForInventory(page, 1);
+  const row = skillRow(page, 'no-longer-needed');
 
-  await expect(skillRow(page, 'get-me').locator('.skill-row__flags')).toContainText('DSH 的同名技能会先被读取');
-  await skillRow(page, 'get-me').locator('.skill-row__main').click();
-  const attention = page.locator('.inspector-dock .attention');
-  await expect(attention).toContainText('DSH · 全局：DSH 自己的 get-me 会先被读取');
-  await expect(attention).toContainText('~/.dsh/skills/get-me');
-  await expect(attention).toContainText('SkillShelf 里的 get-me');
-  await expect(attention).toContainText('改名或移走');
-  await expect(attention.getByRole('button', { name: '打开要移走的 get-me 文件夹' })).toBeVisible();
-  await expect(attention.getByRole('button', { name: '打开 SkillShelf 里的 get-me 文件夹' })).toBeVisible();
-  await expect(page.locator('.inspector')).not.toContainText('更高优先级');
-  await expect(page.locator('.inspector')).not.toContainText('这份');
-  await expect(page.locator('.inspector')).not.toContainText('那份');
+  await row.getByRole('button', { name: '移除「no-longer-needed」' }).click();
+  const confirm = page.getByRole('alertdialog', { name: /从技能库移除「no-longer-needed」/ });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: '移除', exact: true }).click();
+  await expect(confirm).toBeHidden();
+  await expect(skillRow(page, 'no-longer-needed')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '技能库还空着' })).toBeVisible();
 
-  // Removing the DSH copy outside the app and rechecking updates the panel.
-  const shadowingCopy = path.join(env.home, '.dsh', 'skills', 'get-me');
-  await fs.rename(shadowingCopy, `${shadowingCopy}.moved`);
-  await attention.getByRole('button', { name: '重新检查' }).click();
-  await expect(page.locator('.inspector-dock .attention')).toHaveCount(0);
-  await expect(page.locator('[data-sonner-toast]').filter({ hasText: '现在没有阻塞了' })).toBeVisible();
+  // The original folder stays on disk and is not rediscovered.
+  expect((await fs.lstat(path.join(env.skillsDir, 'no-longer-needed'))).isDirectory()).toBe(true);
+  await page.reload();
+  await waitForInventory(page, 0);
+  await expect(skillRow(page, 'no-longer-needed')).toHaveCount(0);
   expect(session.errors).toEqual([]);
 });
 
-test('shows an Agent-owned same-name project copy as a usable built-in copy', async () => {
+test('enables an in-place workspace skill in global scope by adopting it into the managed library first', async () => {
   const env = await createE2EEnvironment();
-  const project = path.join(env.root, 'project-copies');
-  await writeSkill(path.join(project, '.agents', 'skills'), 'acestep', {
-    description: 'Shared project copy.',
-  });
-  await writeSkill(path.join(project, '.claude', 'skills'), 'acestep', {
-    description: 'Claude project copy.',
-  });
-  await writeSkill(path.join(project, '.agents', 'skills'), 'shared-only', {
-    description: 'Only in the shared project root.',
+  const project = path.join(env.root, 'project-film');
+  const original = await writeSkill(path.join(project, '.claude', 'skills'), 'film-review', {
+    description: 'Workspace-native skill.',
   });
   session = await launchApp(env);
   const { page } = session;
   await waitForInventory(page, 0);
-  await addWorkspace(page, project, 'OpenMontage');
-  await waitForInventory(page, 2);
+  await addWorkspace(page, project, 'Film');
+  await waitForInventory(page, 1);
 
-  const row = skillRow(page, 'acestep');
-  await expect(row).toBeVisible();
-  await expect(row.locator('.row-flag')).toHaveCount(0);
-  await expect(page.locator('.inventory-foot')).toContainText('共 2 个技能 · 一切安静');
+  const row = skillRow(page, 'film-review');
+  await expect(row).toContainText('原位');
+  // Claude reads the project skill natively; other Agents see it as disabled.
+  await expect(row.getByRole('button', { name: /Claude · film-review：原位可见，尚无激活记录/ })).toBeVisible();
+  await expect(row.getByRole('button', { name: /Codex · film-review：未启用。点击在「Film」启用/ })).toBeVisible();
 
-  const claudeBookmark = row.getByRole('button', {
-    name: /Claude · acestep：Claude 自带同名技能，可直接使用/,
-  });
-  await expect(claudeBookmark).toBeVisible();
-  await expect(claudeBookmark).toContainText('自带');
-  await expect(row.getByRole('button', { name: /DSH · acestep：原生可见/ })).toBeVisible();
-  await expect(row.getByRole('button', { name: /Codex · acestep：未启用/ })).toBeVisible();
+  // Open details: the matrix lists one column per scope; the global Claude cell asks to adopt first.
+  await row.locator('.skill-row__main').click();
+  const inspector = page.getByRole('complementary', { name: /film-review.*详情/ });
+  await expect(inspector).toBeVisible();
+  const matrix = inspector.locator('table.matrix');
+  await expect(matrix.locator('th.matrix__scope')).toHaveCount(2);
+  await expect(matrix.locator('th.matrix__scope').nth(0)).toContainText('全局');
+  await expect(matrix.locator('th.matrix__scope').nth(1)).toContainText('Film');
+  const claudeGlobalCell = matrix.getByRole('button', { name: /Claude Code · 全局：未启用。点击启用/ });
+  await claudeGlobalCell.click();
 
-  // Clicking the bookmark explains the built-in copy in the inspector without a warning.
-  await claudeBookmark.click();
-  await expect(page.getByRole('complementary', { name: /acestep.*检查器/ })).toBeVisible();
-  await expect(page.locator('.inspector')).not.toContainText('需要留意');
-  await expect(page.locator('.inspector')).toContainText('2 个可用');
-  const claudeCell = page.locator('.inspector .matrix__cell button[aria-label*="读取项目自带副本"]');
-  await expect(claudeCell).toBeVisible();
-  await claudeCell.click();
-  await expect(page.locator('[data-sonner-toast]').filter({ hasText: '读取项目自带副本' })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(page.locator('.inspector')).toHaveCount(0);
+  const confirm = page.getByRole('alertdialog', { name: /在「全局」启用前先纳入管理「film-review」/ });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole('button', { name: '纳入管理并启用' }).click();
+  await expect(confirm).toBeHidden();
 
-  // A skill that exists only in the shared root stays off for Claude and enables through a real link.
-  const onlyRow = skillRow(page, 'shared-only');
-  await onlyRow.getByRole('button', { name: /Claude · shared-only：未启用/ }).click();
-  await expect(
-    onlyRow.getByRole('button', { name: /Claude · shared-only：已启用并验证生效/ }),
-  ).toBeVisible();
-  const link = path.join(project, '.claude', 'skills', 'shared-only');
-  expect((await fs.lstat(link)).isSymbolicLink()).toBe(true);
+  // The Home moved from the project root into the managed workspace library.
+  await expect(fs.lstat(original)).rejects.toMatchObject({ code: 'ENOENT' });
+  const workspaceId = (await readSnapshot(page)).workspaces[0]!.id;
+  const managedHome = path.join(env.data, 'library', 'workspaces', workspaceId, 'film-review');
+  expect((await fs.lstat(managedHome)).isDirectory()).toBe(true);
+  const globalLink = path.join(env.home, '.claude', 'skills', 'film-review');
+  expect((await fs.lstat(globalLink)).isSymbolicLink()).toBe(true);
+  expect(await fs.realpath(globalLink)).toBe(await fs.realpath(managedHome));
+  // The workspace tag switched to managed and the Film scope kept its ownership.
+  await expect(row).toContainText('受管');
+  const toast = page.locator('[data-sonner-toast]').filter({ hasText: '已为 Claude Code 在全局启用「film-review」' });
+  await expect(toast).toContainText('本体');
+  await expect(toast).toContainText(/library[\\/]workspaces/);
   expect(session.errors).toEqual([]);
 });
