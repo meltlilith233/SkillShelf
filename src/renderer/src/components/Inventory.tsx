@@ -23,11 +23,10 @@ import type { AgentView, BatchSummary, ScopeKey, SkillView, Snapshot } from '@sh
 import { api, errorMessage } from '../lib/api';
 import { cn } from '../lib/cn';
 import {
-  borrowedGlobalSkillsForWorkspace,
   globallyEnabledSkills,
-  ownedSkillsForScope,
   scopeLabel,
   scopesOf,
+  shelfSkillsForScope,
   sortSkills,
   summarizeSkillScope,
   targetableAgents,
@@ -59,7 +58,7 @@ const COLLAPSE_STORAGE_KEY = 'skillshelf.inventory.collapsed.v1';
 interface GroupNode {
   key: string;
   label: string;
-  kind: 'local' | 'source' | 'project' | 'borrowed';
+  kind: 'local' | 'source';
   skills: SkillView[];
 }
 
@@ -69,6 +68,7 @@ interface GroupTreeRow {
   label: string;
   scopeLabel: string;
   skillIds: string[];
+  selectableIds: string[];
   collapsed: boolean;
   selectable: boolean;
 }
@@ -100,19 +100,7 @@ function writeCollapsed(next: Set<string>): void {
   }
 }
 
-function buildGroups(skills: SkillView[], snapshot: Snapshot, isGlobal: boolean): GroupNode[] {
-  if (!isGlobal) {
-    const projectSkills = skills.filter((skill) => skill.ownerScope !== 'global');
-    const borrowed = skills.filter((skill) => skill.ownerScope === 'global');
-    const groups: GroupNode[] = [];
-    if (projectSkills.length > 0) {
-      groups.push({ key: 'project', label: '项目技能', kind: 'project', skills: projectSkills });
-    }
-    if (borrowed.length > 0) {
-      groups.push({ key: 'borrowed-global', label: '来自全局书库', kind: 'borrowed', skills: borrowed });
-    }
-    return groups;
-  }
+function buildGroups(skills: SkillView[], snapshot: Snapshot): GroupNode[] {
   const groups = new Map<string, GroupNode>();
   const orderedKeys: string[] = [];
   const ensureGroup = (key: string, label: string, kind: GroupNode['kind']): GroupNode => {
@@ -149,26 +137,26 @@ function buildGroups(skills: SkillView[], snapshot: Snapshot, isGlobal: boolean)
     });
 }
 
-function flattenTree(groups: GroupNode[], collapsed: Set<string>, forceExpand: boolean): TreeRow[] {
+function flattenTree(
+  groups: GroupNode[],
+  collapsed: Set<string>,
+  forceExpand: boolean,
+  scopeKey: ScopeKey,
+): TreeRow[] {
   const rows: TreeRow[] = [];
   const isCollapsed = (key: string): boolean => !forceExpand && collapsed.has(key);
   for (const group of groups) {
     const groupCollapsed = isCollapsed(group.key);
+    const selectableIds = group.skills.filter((skill) => skill.ownerScope === scopeKey).map((skill) => skill.id);
     rows.push({
       kind: 'group',
       key: `row:${group.key}`,
       label: group.label,
-      scopeLabel:
-        group.kind === 'local'
-          ? '本地托管'
-          : group.kind === 'source'
-            ? '远端来源'
-            : group.kind === 'project'
-              ? '项目目录'
-              : '全局书库',
+      scopeLabel: group.kind === 'local' ? '本地托管' : '远端来源',
       skillIds: group.skills.map((skill) => skill.id),
+      selectableIds,
       collapsed: groupCollapsed,
-      selectable: group.kind !== 'borrowed',
+      selectable: selectableIds.length > 0,
     });
     if (groupCollapsed) continue;
     for (const skill of group.skills) {
@@ -247,17 +235,12 @@ export function Inventory({ searchRef }: InventoryProps) {
   const workspace = snapshot.workspaces.find((item) => item.id === scopeKey);
   const isGlobal = scopeKey === 'global';
   const scopeName = isGlobal ? '全局' : (workspace?.name ?? '未知工作区');
-  const globalSkills = useMemo(() => ownedSkillsForScope(snapshot, 'global'), [snapshot]);
-  const ownedSkills = useMemo(() => ownedSkillsForScope(snapshot, scopeKey), [snapshot, scopeKey]);
-  const borrowedSkills = useMemo(
-    () => (isGlobal ? [] : borrowedGlobalSkillsForWorkspace(snapshot, scopeKey)),
-    [snapshot, scopeKey, isGlobal],
-  );
-  const shelfSkills = useMemo(
-    () => (isGlobal ? globalSkills : [...ownedSkills, ...borrowedSkills]),
-    [isGlobal, globalSkills, ownedSkills, borrowedSkills],
-  );
-  const inheritedGlobal = useMemo(() => (isGlobal ? [] : globallyEnabledSkills(snapshot)), [snapshot, isGlobal]);
+  const shelfSkills = useMemo(() => shelfSkillsForScope(snapshot, scopeKey), [snapshot, scopeKey]);
+  const inheritedGlobal = useMemo(() => {
+    if (isGlobal) return [];
+    const shown = new Set(shelfSkills.map((skill) => skill.id));
+    return globallyEnabledSkills(snapshot).filter((skill) => !shown.has(skill.id));
+  }, [snapshot, isGlobal, shelfSkills]);
   const total = shelfSkills.length;
 
   // Batch Agent choice starts empty; prune ids that are no longer targetable.
@@ -312,8 +295,11 @@ export function Inventory({ searchRef }: InventoryProps) {
 
   const forceExpand = query.trim() !== '' || filter !== 'all';
 
-  const groups = useMemo(() => buildGroups(filtered, snapshot, isGlobal), [filtered, snapshot, isGlobal]);
-  const rows = useMemo(() => flattenTree(groups, collapsed, forceExpand), [groups, collapsed, forceExpand]);
+  const groups = useMemo(() => buildGroups(filtered, snapshot), [filtered, snapshot]);
+  const rows = useMemo(
+    () => flattenTree(groups, collapsed, forceExpand, scopeKey),
+    [groups, collapsed, forceExpand, scopeKey],
+  );
   const visibleSkillCount = rows.filter((row) => row.kind === 'skill').length;
 
   const hasActiveFilters = query.trim() !== '' || filter !== 'all';
@@ -531,7 +517,7 @@ export function Inventory({ searchRef }: InventoryProps) {
   const skillRowFor = (skill: SkillView, virtualRow?: { index: number; start: number }) => {
     const summary = summaries.get(skill.id);
     if (!summary) return null;
-    const selectable = isGlobal || skill.ownerScope === scopeKey;
+    const selectable = skill.ownerScope === scopeKey;
     return (
       <SkillRow
         key={`skill:${skill.id}`}
@@ -586,9 +572,9 @@ export function Inventory({ searchRef }: InventoryProps) {
         }
       : undefined;
     const virtualProps = virtualRow ? { ref: rowVirtualizer.measureElement, 'data-index': virtualRow.index } : {};
-    const selectedCount = row.skillIds.filter((id) => selectedIds.has(id)).length;
-    const allSelected = row.skillIds.length > 0 && selectedCount === row.skillIds.length;
-    const someSelected = selectedCount > 0 && selectedCount < row.skillIds.length;
+    const selectedCount = row.selectableIds.filter((id) => selectedIds.has(id)).length;
+    const allSelected = row.selectableIds.length > 0 && selectedCount === row.selectableIds.length;
+    const someSelected = selectedCount > 0 && selectedCount < row.selectableIds.length;
     const stats = row.skillIds.reduce(
       (acc, id) => {
         const summary = summaries.get(id);
@@ -611,7 +597,7 @@ export function Inventory({ searchRef }: InventoryProps) {
               className="checkbox"
               aria-label={`选择「${row.label}」下全部技能`}
               checked={allSelected ? true : someSelected ? 'indeterminate' : false}
-              onCheckedChange={(checked) => toggleSelectMany(row.skillIds, checked === true)}
+              onCheckedChange={(checked) => toggleSelectMany(row.selectableIds, checked === true)}
             >
               <Checkbox.Indicator className="checkbox__indicator">
                 {someSelected ? (
@@ -689,7 +675,7 @@ export function Inventory({ searchRef }: InventoryProps) {
       <div className="scope-switch" role="group" aria-label="技能库范围视图">
         {scopeOptions.map((option) => {
           const active = option.key === scopeKey;
-          const count = ownedSkillsForScope(snapshot, option.key).length;
+          const count = shelfSkillsForScope(snapshot, option.key).length;
           return (
             <button
               key={option.key}
@@ -771,7 +757,7 @@ export function Inventory({ searchRef }: InventoryProps) {
               </button>
             </div>
             <p className="empty-state__hint">
-              只读取项目目录，不会移动、复制或改写其中的文件。全局书库里的技能可以按需启用到这里，不会混入项目技能列表。
+              只读取项目目录，不会移动、复制或改写其中的文件。全局书库里的技能启用到这里后会和项目技能一起显示。
             </p>
           </section>
         )

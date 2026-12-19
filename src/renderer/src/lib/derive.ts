@@ -84,22 +84,20 @@ export function isGlobalOwnedSkill(skill: SkillView): boolean {
   return skill.ownerScope === GLOBAL_SCOPE;
 }
 
-/** Primary shelf contents for a scope: global shelf skills, or skills owned by that workspace. */
+/** Skills whose Home is owned by a scope. */
 export function ownedSkillsForScope(snapshot: Snapshot, scopeKey: ScopeKey): SkillView[] {
   return snapshot.skills.filter((skill) => skill.ownerScope === scopeKey);
 }
 
-/** Global-shelf skills explicitly enabled for one workspace (borrowed into the project). */
-export function borrowedGlobalSkillsForWorkspace(snapshot: Snapshot, workspaceId: ScopeKey): SkillView[] {
-  const ids = new Set(
-    snapshot.activations.filter((relation) => relation.scopeKey === workspaceId).map((relation) => relation.skillId),
+/** Skills on a scope's shelf: owned by that scope, plus skills enabled in that scope from another owner. */
+export function shelfSkillsForScope(snapshot: Snapshot, scopeKey: ScopeKey): SkillView[] {
+  const enabled = new Set(
+    snapshot.activations.filter((relation) => relation.scopeKey === scopeKey).map((relation) => relation.skillId),
   );
-  return snapshot.skills.filter(
-    (skill) => skill.ownerScope === GLOBAL_SCOPE && ids.has(skill.id),
-  );
+  return snapshot.skills.filter((skill) => skill.ownerScope === scopeKey || enabled.has(skill.id));
 }
 
-/** Global-shelf skills enabled in the global scope; they apply to every workspace. */
+/** Skills enabled in the global scope; they apply to every workspace. */
 export function globallyEnabledSkills(snapshot: Snapshot): SkillView[] {
   const ids = new Set(
     snapshot.activations
@@ -110,7 +108,7 @@ export function globallyEnabledSkills(snapshot: Snapshot): SkillView[] {
       )
       .map((relation) => relation.skillId),
   );
-  return snapshot.skills.filter((skill) => skill.ownerScope === GLOBAL_SCOPE && ids.has(skill.id));
+  return snapshot.skills.filter((skill) => ids.has(skill.id));
 }
 
 /* -------------------------------------------------------------------------- */

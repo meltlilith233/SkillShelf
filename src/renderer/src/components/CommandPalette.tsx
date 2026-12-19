@@ -19,9 +19,8 @@ import {
 import type { ThemeSetting } from '@shared/contracts';
 import { cn } from '../lib/cn';
 import {
-  borrowedGlobalSkillsForWorkspace,
   compareSkillNames,
-  ownedSkillsForScope,
+  shelfSkillsForScope,
   skillScopeText,
 } from '../lib/derive';
 import { THEME_LABELS } from '../lib/labels';
@@ -48,13 +47,10 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     if (open) setSearch('');
   }, [open]);
 
-  const skills = useMemo(() => {
-    const list =
-      scopeKey === 'global'
-        ? ownedSkillsForScope(snapshot, 'global')
-        : [...ownedSkillsForScope(snapshot, scopeKey), ...borrowedGlobalSkillsForWorkspace(snapshot, scopeKey)];
-    return [...list].sort(compareSkillNames);
-  }, [snapshot, scopeKey]);
+  const skills = useMemo(
+    () => [...shelfSkillsForScope(snapshot, scopeKey)].sort(compareSkillNames),
+    [snapshot, scopeKey],
+  );
 
   const closeThen = (action: () => void): void => {
     onOpenChange(false);
@@ -247,12 +243,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                     className="command-item command-item--skill"
                     value={`技能 ${skill.name}`}
                     keywords={['技能', '详情', '打开', skill.name, skill.description, skill.origin]}
-                    onSelect={() =>
-                      closeThen(() => {
-                        if (skill.ownerScope !== 'global') runtime.setScope(skill.ownerScope);
-                        runtime.openSkill(skill.id);
-                      })
-                    }
+                    onSelect={() => closeThen(() => runtime.openSkill(skill.id))}
                   >
                     <span className="command-item__icon" aria-hidden="true">
                       <BookOpen size={16} strokeWidth={1.8} />
