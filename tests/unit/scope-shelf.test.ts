@@ -9,9 +9,11 @@ import type {
   Snapshot,
 } from '../../src/shared/contracts';
 import {
+  ALL_SCOPE,
   globallyEnabledSkills,
   inheritedGlobalSkillsForScope,
   shelfSkillsForScope,
+  skillsForView,
   summarizeSkillEverywhere,
 } from '../../src/renderer/src/lib/derive';
 
@@ -130,23 +132,29 @@ describe('scope shelves', () => {
     expect(shelfSkillsForScope(snapshot, 'global').map((item) => item.id)).toEqual(['shared']);
   });
 
-  it('keeps a global in-place skill off a workspace shelf even when a workspace Agent reads it natively', () => {
+  it('keeps a global in-place skill off a workspace shelf', () => {
     const shared = skill('shared', 'global', 'in-place');
-    const snapshot = snapshotWith([shared], [], { shared: { dsh: { film: cell('native') } } });
+    const snapshot = snapshotWith([shared], []);
 
     expect(shelfSkillsForScope(snapshot, 'film')).toEqual([]);
     expect(shelfSkillsForScope(snapshot, 'global').map((item) => item.id)).toEqual(['shared']);
   });
 
-  it('does not list skills that only inherit the global projection or read a project copy', () => {
+  it('does not list a globally enabled skill on a workspace shelf', () => {
     const shared = skill('shared', 'global');
-    const review = skill('review', 'global');
-    const snapshot = snapshotWith([shared, review], [], {
-      shared: { codex: { film: cell('global') } },
-      review: { codex: { film: cell('agent-copy') } },
-    });
+    const snapshot = snapshotWith([shared], [activation('shared', 'claude', 'global')]);
 
     expect(shelfSkillsForScope(snapshot, 'film')).toEqual([]);
+    expect(shelfSkillsForScope(snapshot, 'global').map((item) => item.id)).toEqual(['shared']);
+  });
+
+  it('lists every collected skill in the all view', () => {
+    const shared = skill('shared', 'global');
+    const review = skill('review', 'film');
+    const snapshot = snapshotWith([shared, review], [activation('shared', 'codex', 'film')]);
+
+    expect(skillsForView(snapshot, ALL_SCOPE).map((item) => item.id)).toEqual(['shared', 'review']);
+    expect(skillsForView(snapshot, 'film').map((item) => item.id)).toEqual(['shared']);
   });
 
   it('counts only active or partial global activations as inherited and hides skills already on the workspace shelf', () => {

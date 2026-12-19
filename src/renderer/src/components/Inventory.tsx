@@ -30,6 +30,7 @@ import {
   scopeLabel,
   scopesOf,
   shelfSkillsForScope,
+  skillsForView,
   skillScopeText,
   sortSkills,
   summarizeSkillEverywhere,
@@ -247,11 +248,10 @@ export function Inventory({ searchRef }: InventoryProps) {
   const workspace = snapshot.workspaces.find((item) => item.id === scopeKey);
   const isAll = scopeKey === ALL_SCOPE;
   const isGlobal = scopeKey === GLOBAL_SCOPE;
+  /** 全部 and 全局 are not bound to one workspace: batch actions pick their scope, the picker stays closed. */
+  const isLibraryView = isGlobal || isAll;
   const scopeName = isAll ? '全部' : isGlobal ? '全局' : (workspace?.name ?? '未知工作区');
-  const shelfSkills = useMemo(
-    () => (isAll ? snapshot.skills : shelfSkillsForScope(snapshot, scopeKey)),
-    [snapshot, scopeKey, isAll],
-  );
+  const shelfSkills = useMemo(() => skillsForView(snapshot, scopeKey), [snapshot, scopeKey]);
   const inheritedGlobal = useMemo(
     () => (isAll ? [] : inheritedGlobalSkillsForScope(snapshot, scopeKey)),
     [snapshot, scopeKey, isAll],
@@ -443,7 +443,7 @@ export function Inventory({ searchRef }: InventoryProps) {
       const result = await api.batchSetActivation({
         skillIds: selectedSkills.map((skill) => skill.id),
         agentIds,
-        scopeKey: isGlobal || isAll ? batchScope : scopeKey,
+        scopeKey: isLibraryView ? batchScope : scopeKey,
         enabled,
       });
       adopt(result.snapshot);
@@ -683,7 +683,7 @@ export function Inventory({ searchRef }: InventoryProps) {
     }
     return counts;
   }, [scopeOptions, snapshot]);
-  const batchScopeLabel = isGlobal || isAll ? scopeLabel(snapshot, batchScope) : scopeName;
+  const batchScopeLabel = isLibraryView ? scopeLabel(snapshot, batchScope) : scopeName;
 
   return (
     <div className="view inventory">
@@ -700,7 +700,7 @@ export function Inventory({ searchRef }: InventoryProps) {
             <FolderPlus size={15} strokeWidth={2} aria-hidden="true" />
             添加工作区
           </button>
-          {isGlobal || isAll ? (
+          {isLibraryView ? (
             <button type="button" className="btn btn--primary" onClick={openAddSource}>
               <Plus size={15} strokeWidth={2.2} aria-hidden="true" />
               添加远端来源
@@ -743,7 +743,7 @@ export function Inventory({ searchRef }: InventoryProps) {
         })}
       </div>
 
-      {!isGlobal && !isAll && inheritedGlobal.length > 0 ? (
+      {!isLibraryView && inheritedGlobal.length > 0 ? (
         <div className="notice notice--banner workspace-inherit-note" role="status">
           <Info size={16} strokeWidth={1.8} aria-hidden="true" />
           <span className="notice__text">另有 {inheritedGlobal.length} 个全局启用的技能对所有工作区生效。</span>
@@ -755,7 +755,7 @@ export function Inventory({ searchRef }: InventoryProps) {
 
       {total === 0 ? (
         snapshot.skills.length === 0 ? (
-          isGlobal || isAll ? (
+          isLibraryView ? (
             <section className="empty-state empty-state--inventory" aria-labelledby="empty-shelf-title">
               <ShelfEmptyArt className="empty-state__art" />
               <h2 id="empty-shelf-title" className="empty-state__title">
@@ -936,7 +936,7 @@ export function Inventory({ searchRef }: InventoryProps) {
               <div className="batch-bar__controls">
                 <label className="batch-choice__field">
                   <span>作用域</span>
-                  {isGlobal || isAll ? (
+                  {isLibraryView ? (
                     <select
                       className="select-field__control select-field__control--compact"
                       aria-label="批量操作作用域"
@@ -1103,7 +1103,7 @@ export function Inventory({ searchRef }: InventoryProps) {
                 </button>
               </>
             ) : null}
-            {isGlobal || isAll ? (
+            {isLibraryView ? (
               <>
                 <span className="inventory-foot__sep" aria-hidden="true">
                   ·
@@ -1118,7 +1118,7 @@ export function Inventory({ searchRef }: InventoryProps) {
       <GlobalShelfPicker
         open={pickerOpen}
         onOpenChange={setPickerOpen}
-        workspaceId={isGlobal || isAll ? null : scopeKey}
+        workspaceId={isLibraryView ? null : scopeKey}
         workspaceName={workspaceName}
       />
 
@@ -1161,7 +1161,7 @@ export function Inventory({ searchRef }: InventoryProps) {
         error={removeError}
         onConfirm={() => void handleConfirmRemove()}
         description={
-          isGlobal || isAll ? (
+          isLibraryView ? (
             <>
               远端技能会删除其受管副本与应用创建的链接，非应用创建的链接保留；本地技能只注销记录，
               <strong>磁盘上的本地文件保留，不会删除</strong>。被占用或有本地改动未确认的项会跳过并逐项说明。
@@ -1175,7 +1175,7 @@ export function Inventory({ searchRef }: InventoryProps) {
       >
         <div className="confirm-summary">
           <p>
-            {isGlobal || isAll
+            {isLibraryView
               ? `本次选中 ${selectedSkills.length} 个：远端 ${selectedSkills.filter((skill) => skill.origin === 'remote').length} 个，本地 ${selectedSkills.filter((skill) => skill.origin === 'local').length} 个。`
               : `本次选中 ${selectedSkills.length} 个工作区技能。`}
           </p>

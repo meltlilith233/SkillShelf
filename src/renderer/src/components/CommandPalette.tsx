@@ -19,9 +19,8 @@ import {
 import type { ThemeSetting } from '@shared/contracts';
 import { cn } from '../lib/cn';
 import {
-  ALL_SCOPE,
   compareSkillNames,
-  shelfSkillsForScope,
+  skillsForView,
   skillScopeText,
 } from '../lib/derive';
 import { THEME_LABELS } from '../lib/labels';
@@ -48,13 +47,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     if (open) setSearch('');
   }, [open]);
 
-  const skills = useMemo(
-    () =>
-      [...(scopeKey === ALL_SCOPE ? snapshot.skills : shelfSkillsForScope(snapshot, scopeKey))].sort(
-        compareSkillNames,
-      ),
-    [snapshot, scopeKey],
-  );
+  const skills = useMemo(() => [...skillsForView(snapshot, scopeKey)].sort(compareSkillNames), [snapshot, scopeKey]);
 
   const closeThen = (action: () => void): void => {
     onOpenChange(false);

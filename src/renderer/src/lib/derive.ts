@@ -103,6 +103,11 @@ export function shelfSkillsForScope(snapshot: Snapshot, scopeKey: ScopeKey): Ski
   );
 }
 
+/** Skills a view lists: every collected skill in 全部, the scope shelf in a scope view. */
+export function skillsForView(snapshot: Snapshot, scopeKey: ScopeKey): SkillView[] {
+  return scopeKey === ALL_SCOPE ? snapshot.skills : shelfSkillsForScope(snapshot, scopeKey);
+}
+
 /** Skills whose global activation currently reaches every workspace (active or partial relations only). */
 export function globallyEnabledSkills(snapshot: Snapshot): SkillView[] {
   const ids = new Set(
