@@ -23,6 +23,7 @@ import { api, errorMessage, hasBridge } from './lib/api';
 import { cn } from './lib/cn';
 import {
   activationKey,
+  ALL_SCOPE,
   collectAttentions,
   conflictingRelationsFor,
   getBookmarkState,
@@ -159,7 +160,8 @@ export default function App() {
   // Fall back to the global scope when the selected workspace disappears.
   useEffect(() => {
     if (!snapshot) return;
-    if (scopeKey !== 'global' && !snapshot.workspaces.some((workspace) => workspace.id === scopeKey)) {
+    if (scopeKey === ALL_SCOPE || scopeKey === 'global') return;
+    if (!snapshot.workspaces.some((workspace) => workspace.id === scopeKey)) {
       setScopeKey('global');
     }
   }, [snapshot, scopeKey]);

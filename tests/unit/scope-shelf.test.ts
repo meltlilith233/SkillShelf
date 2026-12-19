@@ -1,19 +1,28 @@
 import { describe, expect, it } from 'vitest';
-import type { ActivationHealth, ActivationView, SkillView, Snapshot } from '../../src/shared/contracts';
+import type {
+  ActivationHealth,
+  ActivationView,
+  AgentView,
+  EffectiveCell,
+  EffectiveIndex,
+  SkillView,
+  Snapshot,
+} from '../../src/shared/contracts';
 import {
   globallyEnabledSkills,
   inheritedGlobalSkillsForScope,
   shelfSkillsForScope,
+  summarizeSkillEverywhere,
 } from '../../src/renderer/src/lib/derive';
 
-function skill(id: string, ownerScope: string): SkillView {
+function skill(id: string, ownerScope: string, placement: 'managed' | 'in-place' = 'managed'): SkillView {
   return {
     id,
     name: id,
     description: '',
     origin: 'local',
     ownerScope,
-    placement: 'managed',
+    placement,
     homePath: `/data/library/${id}`,
     homeDisplayPath: `/data/library/${id}`,
     status: 'ready',
@@ -42,10 +51,28 @@ function activation(
   };
 }
 
-function snapshotWith(skills: SkillView[], activations: ActivationView[]): Snapshot {
+function cell(via: EffectiveCell['via'], visible = true): EffectiveCell {
+  return { visible, status: visible ? 'available' : 'not-visible', via, presences: [], note: '' };
+}
+
+function hidden(): EffectiveCell {
+  return { visible: false, status: 'not-visible', via: 'none', presences: [], note: '' };
+}
+
+function agent(id: string, name: string): AgentView {
+  return { id, name, builtin: true, detected: true } as unknown as AgentView;
+}
+
+function snapshotWith(
+  skills: SkillView[],
+  activations: ActivationView[],
+  effective: EffectiveIndex = {},
+): Snapshot {
   return {
     skills,
     activations,
+    effective,
+    issues: [],
     workspaces: [
       { id: 'film', name: 'Film', path: '/project/film', displayPath: 'D:/project/film', createdAt: '' },
       { id: 'design', name: 'Design', path: '/project/design', displayPath: 'D:/project/design', createdAt: '' },
@@ -54,21 +81,21 @@ function snapshotWith(skills: SkillView[], activations: ActivationView[]): Snaps
 }
 
 describe('scope shelves', () => {
-  it('keeps idle owned skills on their owner shelf and moves a skill to the scope where it is enabled', () => {
+  it('lists only the skills that have an activation record in the scope', () => {
     const shared = skill('shared', 'global');
     const review = skill('review', 'film');
     const idle = snapshotWith([shared, review], []);
 
-    expect(shelfSkillsForScope(idle, 'global').map((item) => item.id)).toEqual(['shared']);
-    expect(shelfSkillsForScope(idle, 'film').map((item) => item.id)).toEqual(['review']);
+    expect(shelfSkillsForScope(idle, 'global')).toEqual([]);
+    expect(shelfSkillsForScope(idle, 'film')).toEqual([]);
     expect(shelfSkillsForScope(idle, 'design')).toEqual([]);
 
     const enabledInFilm = snapshotWith([shared, review], [activation('shared', 'codex', 'film')]);
     expect(shelfSkillsForScope(enabledInFilm, 'global')).toEqual([]);
-    expect(shelfSkillsForScope(enabledInFilm, 'film').map((item) => item.id)).toEqual(['shared', 'review']);
+    expect(shelfSkillsForScope(enabledInFilm, 'film').map((item) => item.id)).toEqual(['shared']);
   });
 
-  it('lists a workspace-owned skill on every scope where it is enabled and returns it home when disabled everywhere', () => {
+  it('lists a skill on every scope where it is enabled and nowhere once it is disabled everywhere', () => {
     const review = skill('review', 'film');
     const globalOnly = snapshotWith([review], [activation('review', 'codex', 'global')]);
     expect(shelfSkillsForScope(globalOnly, 'global').map((item) => item.id)).toEqual(['review']);
@@ -82,7 +109,7 @@ describe('scope shelves', () => {
     expect(shelfSkillsForScope(both, 'film').map((item) => item.id)).toEqual(['review']);
 
     const disabledEverywhere = snapshotWith([review], []);
-    expect(shelfSkillsForScope(disabledEverywhere, 'film').map((item) => item.id)).toEqual(['review']);
+    expect(shelfSkillsForScope(disabledEverywhere, 'film')).toEqual([]);
     expect(shelfSkillsForScope(disabledEverywhere, 'global')).toEqual([]);
   });
 
@@ -92,6 +119,34 @@ describe('scope shelves', () => {
 
     expect(shelfSkillsForScope(snapshot, 'film').map((item) => item.id)).toEqual(['shared']);
     expect(shelfSkillsForScope(snapshot, 'global')).toEqual([]);
+  });
+
+  it('keeps an in-place skill on the shelf that holds its files', () => {
+    const review = skill('review', 'film', 'in-place');
+    const shared = skill('shared', 'global', 'in-place');
+    const snapshot = snapshotWith([review, shared], []);
+
+    expect(shelfSkillsForScope(snapshot, 'film').map((item) => item.id)).toEqual(['review']);
+    expect(shelfSkillsForScope(snapshot, 'global').map((item) => item.id)).toEqual(['shared']);
+  });
+
+  it('keeps a global in-place skill off a workspace shelf even when a workspace Agent reads it natively', () => {
+    const shared = skill('shared', 'global', 'in-place');
+    const snapshot = snapshotWith([shared], [], { shared: { dsh: { film: cell('native') } } });
+
+    expect(shelfSkillsForScope(snapshot, 'film')).toEqual([]);
+    expect(shelfSkillsForScope(snapshot, 'global').map((item) => item.id)).toEqual(['shared']);
+  });
+
+  it('does not list skills that only inherit the global projection or read a project copy', () => {
+    const shared = skill('shared', 'global');
+    const review = skill('review', 'global');
+    const snapshot = snapshotWith([shared, review], [], {
+      shared: { codex: { film: cell('global') } },
+      review: { codex: { film: cell('agent-copy') } },
+    });
+
+    expect(shelfSkillsForScope(snapshot, 'film')).toEqual([]);
   });
 
   it('counts only active or partial global activations as inherited and hides skills already on the workspace shelf', () => {
@@ -113,5 +168,40 @@ describe('scope shelves', () => {
     expect(inheritedGlobalSkillsForScope(snapshot, 'film').map((item) => item.id)).toEqual(['review']);
     expect(inheritedGlobalSkillsForScope(snapshot, 'design').map((item) => item.id)).toEqual(['shared', 'review']);
     expect(inheritedGlobalSkillsForScope(snapshot, 'global')).toEqual([]);
+  });
+});
+
+describe('skill summary across scopes', () => {
+  const agents = [agent('claude-code', 'Claude Code'), agent('codex', 'Codex')];
+
+  it('reports a skill as enabled when any scope has it on', () => {
+    const shared = skill('shared', 'global');
+    const snapshot = snapshotWith(
+      [shared],
+      [activation('shared', 'claude-code', 'global'), activation('shared', 'codex', 'film')],
+      {
+        shared: {
+          'claude-code': { global: cell('global'), film: cell('global'), design: cell('global') },
+          codex: { global: hidden(), film: cell('workspace'), design: hidden() },
+        },
+      },
+    );
+
+    const summary = summarizeSkillEverywhere(snapshot, shared, agents);
+    expect(summary.enabled).toBe(true);
+    expect(summary.enabledAgentIds.sort()).toEqual(['claude-code', 'codex']);
+    expect(summary.attention).toBe(false);
+  });
+
+  it('reports a skill as not enabled when no scope has it on, and keeps the attention of one scope', () => {
+    const shared = skill('shared', 'global');
+    const snapshot = snapshotWith([shared], [activation('shared', 'codex', 'film', 'blocked')], {
+      shared: { codex: { film: { visible: false, status: 'blocked', via: 'none', presences: [], note: '' } } },
+    });
+
+    const summary = summarizeSkillEverywhere(snapshot, shared, agents);
+    expect(summary.enabled).toBe(false);
+    expect(summary.attention).toBe(true);
+    expect(summary.attentionReasons.length).toBeGreaterThan(0);
   });
 });

@@ -9,6 +9,7 @@ import {
   FolderOpen,
   FolderPlus,
   Info,
+  Layers,
   LibraryBig,
   Minus,
   Plus,
@@ -24,13 +25,18 @@ import { api, errorMessage } from '../lib/api';
 import { cn } from '../lib/cn';
 import {
   inheritedGlobalSkillsForScope,
+  ALL_SCOPE,
+  GLOBAL_SCOPE,
   scopeLabel,
   scopesOf,
   shelfSkillsForScope,
+  skillScopeText,
   sortSkills,
+  summarizeSkillEverywhere,
   summarizeSkillScope,
   targetableAgents,
   type SkillScopeSummary,
+  type ScopeOption,
 } from '../lib/derive';
 import { formatRelative } from '../lib/format';
 import { useRuntime, type InventoryFilter } from '../hooks/useRuntime';
@@ -61,6 +67,9 @@ interface GroupNode {
   kind: 'local' | 'source';
   skills: SkillView[];
 }
+
+/** One entry of the scope switch: the all-skills view plus every real scope. */
+type SwitchOption = ScopeOption & { isAll: boolean };
 
 interface GroupTreeRow {
   kind: 'group';
@@ -145,13 +154,13 @@ function flattenTree(
   groups: GroupNode[],
   collapsed: Set<string>,
   forceExpand: boolean,
-  scopeKey: ScopeKey,
+  isSelectable: (skill: SkillView) => boolean,
 ): TreeRow[] {
   const rows: TreeRow[] = [];
   const isCollapsed = (key: string): boolean => !forceExpand && collapsed.has(key);
   for (const group of groups) {
     const groupCollapsed = isCollapsed(group.key);
-    const selectableIds = group.skills.filter((skill) => isOwnedInScope(skill, scopeKey)).map((skill) => skill.id);
+    const selectableIds = group.skills.filter(isSelectable).map((skill) => skill.id);
     rows.push({
       kind: 'group',
       key: `row:${group.key}`,
@@ -215,7 +224,7 @@ export function Inventory({ searchRef }: InventoryProps) {
     setQuery('');
     setFilter('all');
     setSelectedIds(new Set());
-    setBatchScope(scopeKey);
+    setBatchScope(scopeKey === ALL_SCOPE ? GLOBAL_SCOPE : scopeKey);
     setBatchResult(null);
     setPickerOpen(false);
   }, [scopeKey]);
@@ -236,10 +245,17 @@ export function Inventory({ searchRef }: InventoryProps) {
 
   const agents = useMemo(() => targetableAgents(snapshot), [snapshot]);
   const workspace = snapshot.workspaces.find((item) => item.id === scopeKey);
-  const isGlobal = scopeKey === 'global';
-  const scopeName = isGlobal ? '全局' : (workspace?.name ?? '未知工作区');
-  const shelfSkills = useMemo(() => shelfSkillsForScope(snapshot, scopeKey), [snapshot, scopeKey]);
-  const inheritedGlobal = useMemo(() => inheritedGlobalSkillsForScope(snapshot, scopeKey), [snapshot, scopeKey]);
+  const isAll = scopeKey === ALL_SCOPE;
+  const isGlobal = scopeKey === GLOBAL_SCOPE;
+  const scopeName = isAll ? '全部' : isGlobal ? '全局' : (workspace?.name ?? '未知工作区');
+  const shelfSkills = useMemo(
+    () => (isAll ? snapshot.skills : shelfSkillsForScope(snapshot, scopeKey)),
+    [snapshot, scopeKey, isAll],
+  );
+  const inheritedGlobal = useMemo(
+    () => (isAll ? [] : inheritedGlobalSkillsForScope(snapshot, scopeKey)),
+    [snapshot, scopeKey, isAll],
+  );
   const total = shelfSkills.length;
 
   // Batch Agent choice starts empty; prune ids that are no longer targetable.
@@ -255,10 +271,15 @@ export function Inventory({ searchRef }: InventoryProps) {
   const summaries = useMemo(() => {
     const map = new Map<string, SkillScopeSummary>();
     for (const skill of shelfSkills) {
-      map.set(skill.id, summarizeSkillScope(snapshot, skill, scopeKey, agents));
+      map.set(
+        skill.id,
+        isAll
+          ? summarizeSkillEverywhere(snapshot, skill, agents)
+          : summarizeSkillScope(snapshot, skill, scopeKey, agents),
+      );
     }
     return map;
-  }, [snapshot, shelfSkills, scopeKey, agents]);
+  }, [snapshot, shelfSkills, scopeKey, agents, isAll]);
 
   const attentionIds = useMemo(() => {
     const ids = new Set<string>();
@@ -296,8 +317,14 @@ export function Inventory({ searchRef }: InventoryProps) {
 
   const groups = useMemo(() => buildGroups(filtered, snapshot), [filtered, snapshot]);
   const rows = useMemo(
-    () => flattenTree(groups, collapsed, forceExpand, scopeKey),
-    [groups, collapsed, forceExpand, scopeKey],
+    () =>
+      flattenTree(
+        groups,
+        collapsed,
+        forceExpand,
+        isAll ? () => true : (skill) => isOwnedInScope(skill, scopeKey),
+      ),
+    [groups, collapsed, forceExpand, scopeKey, isAll],
   );
   const visibleSkillCount = rows.filter((row) => row.kind === 'skill').length;
 
@@ -416,7 +443,7 @@ export function Inventory({ searchRef }: InventoryProps) {
       const result = await api.batchSetActivation({
         skillIds: selectedSkills.map((skill) => skill.id),
         agentIds,
-        scopeKey: isGlobal ? batchScope : scopeKey,
+        scopeKey: isGlobal || isAll ? batchScope : scopeKey,
         enabled,
       });
       adopt(result.snapshot);
@@ -516,7 +543,7 @@ export function Inventory({ searchRef }: InventoryProps) {
   const skillRowFor = (skill: SkillView, virtualRow?: { index: number; start: number }) => {
     const summary = summaries.get(skill.id);
     if (!summary) return null;
-    const selectable = isOwnedInScope(skill, scopeKey);
+    const selectable = isAll || isOwnedInScope(skill, scopeKey);
     return (
       <SkillRow
         key={`skill:${skill.id}`}
@@ -529,7 +556,9 @@ export function Inventory({ searchRef }: InventoryProps) {
         selected={runtime.selectedSkillId === skill.id}
         pendingKeys={pendingActivations}
         onOpen={() => openSkill(skill.id)}
-        onAgentClick={(agent) => toggleBookmarkActivation(skill, agent, scopeKey)}
+        onAgentClick={isAll ? undefined : (agent) => toggleBookmarkActivation(skill, agent, scopeKey)}
+        showBookmarks={!isAll}
+        scopeText={isAll ? skillScopeText(snapshot, skill) : undefined}
         onRemove={
           selectable
             ? () => {
@@ -640,11 +669,21 @@ export function Inventory({ searchRef }: InventoryProps) {
 
   const workspaceName = workspace?.name ?? scopeName;
   const scopeOptions = useMemo(() => scopesOf(snapshot), [snapshot]);
-  const scopeCounts = useMemo(
-    () => new Map(scopeOptions.map((option) => [option.key, shelfSkillsForScope(snapshot, option.key).length])),
-    [scopeOptions, snapshot],
+  const switchOptions = useMemo<SwitchOption[]>(
+    () => [
+      { key: ALL_SCOPE, label: '全部', isGlobal: false, isAll: true },
+      ...scopeOptions.map((option) => ({ ...option, isAll: false })),
+    ],
+    [scopeOptions],
   );
-  const batchScopeLabel = isGlobal ? scopeLabel(snapshot, batchScope) : scopeName;
+  const scopeCounts = useMemo(() => {
+    const counts = new Map<string, number>([[ALL_SCOPE, snapshot.skills.length]]);
+    for (const option of scopeOptions) {
+      counts.set(option.key, shelfSkillsForScope(snapshot, option.key).length);
+    }
+    return counts;
+  }, [scopeOptions, snapshot]);
+  const batchScopeLabel = isGlobal || isAll ? scopeLabel(snapshot, batchScope) : scopeName;
 
   return (
     <div className="view inventory">
@@ -652,7 +691,7 @@ export function Inventory({ searchRef }: InventoryProps) {
         <div className="page-head__text">
           <p className="overline">
             <span className="overline__rule" aria-hidden="true" />
-            技能库存 · {isGlobal ? '全局作用域' : '工作区作用域'}
+            技能库存 · {isAll ? '全部已收录技能' : isGlobal ? '全局作用域' : '工作区作用域'}
           </p>
           <h1 className="display-title">技能库</h1>
         </div>
@@ -661,7 +700,7 @@ export function Inventory({ searchRef }: InventoryProps) {
             <FolderPlus size={15} strokeWidth={2} aria-hidden="true" />
             添加工作区
           </button>
-          {isGlobal ? (
+          {isGlobal || isAll ? (
             <button type="button" className="btn btn--primary" onClick={openAddSource}>
               <Plus size={15} strokeWidth={2.2} aria-hidden="true" />
               添加远端来源
@@ -676,7 +715,7 @@ export function Inventory({ searchRef }: InventoryProps) {
       </header>
 
       <div className="scope-switch" role="group" aria-label="技能库范围视图">
-        {scopeOptions.map((option) => {
+        {switchOptions.map((option) => {
           const active = option.key === scopeKey;
           const count = scopeCounts.get(option.key) ?? 0;
           return (
@@ -688,7 +727,9 @@ export function Inventory({ searchRef }: InventoryProps) {
               title={option.workspace?.displayPath}
               onClick={() => setScope(option.key)}
             >
-              {option.isGlobal ? (
+              {option.isAll ? (
+                <Layers size={14} strokeWidth={1.8} aria-hidden="true" />
+              ) : option.isGlobal ? (
                 <LibraryBig size={14} strokeWidth={1.8} aria-hidden="true" />
               ) : (
                 <Folder size={14} strokeWidth={1.8} aria-hidden="true" />
@@ -702,7 +743,7 @@ export function Inventory({ searchRef }: InventoryProps) {
         })}
       </div>
 
-      {!isGlobal && inheritedGlobal.length > 0 ? (
+      {!isGlobal && !isAll && inheritedGlobal.length > 0 ? (
         <div className="notice notice--banner workspace-inherit-note" role="status">
           <Info size={16} strokeWidth={1.8} aria-hidden="true" />
           <span className="notice__text">另有 {inheritedGlobal.length} 个全局启用的技能对所有工作区生效。</span>
@@ -713,55 +754,79 @@ export function Inventory({ searchRef }: InventoryProps) {
       ) : null}
 
       {total === 0 ? (
-        isGlobal ? (
-          <section className="empty-state empty-state--inventory" aria-labelledby="empty-shelf-title">
-            <ShelfEmptyArt className="empty-state__art" />
-            <h2 id="empty-shelf-title" className="empty-state__title">
-              技能库还空着
-            </h2>
-            <p className="empty-state__text">
-              从 GitHub 添加一个远端来源，或把自写技能放进本地目录，它们会自动出现在这里。
-            </p>
-            <div className="empty-state__actions">
-              <button type="button" className="btn btn--primary" onClick={openAddSource}>
-                <Plus size={15} strokeWidth={2.2} aria-hidden="true" />
-                添加远端来源
-              </button>
-              <button
-                type="button"
-                className="btn btn--quiet"
-                onClick={() => void openPath({ kind: 'default-local' })}
-              >
-                <FolderPlus size={15} strokeWidth={1.8} aria-hidden="true" />
-                打开本地目录
-              </button>
-              <button type="button" className="btn btn--quiet" onClick={openAddWorkspace}>
-                <FolderPlus size={15} strokeWidth={1.8} aria-hidden="true" />
-                添加工作区
-              </button>
-            </div>
-            <p className="empty-state__hint">
-              默认会扫描 <code>{app.defaultLocalDirDisplay}</code>，也会读取已注册工作区项目里的 Agent 技能目录；扫描只登记，不改写文件。
-            </p>
-          </section>
+        snapshot.skills.length === 0 ? (
+          isGlobal || isAll ? (
+            <section className="empty-state empty-state--inventory" aria-labelledby="empty-shelf-title">
+              <ShelfEmptyArt className="empty-state__art" />
+              <h2 id="empty-shelf-title" className="empty-state__title">
+                技能库还空着
+              </h2>
+              <p className="empty-state__text">
+                从 GitHub 添加一个远端来源，或把自写技能放进本地目录，它们会自动出现在这里。
+              </p>
+              <div className="empty-state__actions">
+                <button type="button" className="btn btn--primary" onClick={openAddSource}>
+                  <Plus size={15} strokeWidth={2.2} aria-hidden="true" />
+                  添加远端来源
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--quiet"
+                  onClick={() => void openPath({ kind: 'default-local' })}
+                >
+                  <FolderPlus size={15} strokeWidth={1.8} aria-hidden="true" />
+                  打开本地目录
+                </button>
+                <button type="button" className="btn btn--quiet" onClick={openAddWorkspace}>
+                  <FolderPlus size={15} strokeWidth={1.8} aria-hidden="true" />
+                  添加工作区
+                </button>
+              </div>
+              <p className="empty-state__hint">
+                默认会扫描 <code>{app.defaultLocalDirDisplay}</code>，也会读取已注册工作区项目里的 Agent 技能目录；扫描只登记，不改写文件。
+              </p>
+            </section>
+          ) : (
+            <section className="empty-state empty-state--inventory" aria-labelledby="empty-workspace-title">
+              <ShelfEmptyArt className="empty-state__art" />
+              <h2 id="empty-workspace-title" className="empty-state__title">
+                「{workspaceName}」还没有技能
+              </h2>
+              <p className="empty-state__text">
+                把技能放进项目自己的 Agent 技能目录（例如 <code>.claude/skills/&lt;name&gt;/SKILL.md</code>），SkillShelf 会原地读取并显示在这里。
+              </p>
+              <div className="empty-state__actions">
+                <button type="button" className="btn btn--primary" onClick={() => setPickerOpen(true)}>
+                  <LibraryBig size={15} strokeWidth={2} aria-hidden="true" />
+                  从全局书库启用…
+                </button>
+              </div>
+              <p className="empty-state__hint">
+                只读取项目目录，不会移动、复制或改写其中的文件。全局书库里的技能启用到这里后会和项目里的技能一起显示。
+              </p>
+            </section>
+          )
         ) : (
-          <section className="empty-state empty-state--inventory" aria-labelledby="empty-workspace-title">
+          <section className="empty-state empty-state--inventory" aria-labelledby="empty-scope-title">
             <ShelfEmptyArt className="empty-state__art" />
-            <h2 id="empty-workspace-title" className="empty-state__title">
-              「{workspaceName}」还没有技能
+            <h2 id="empty-scope-title" className="empty-state__title">
+              {isGlobal ? '全局还没有启用任何技能' : `「${workspaceName}」还没有启用任何技能`}
             </h2>
             <p className="empty-state__text">
-              把技能放进项目自己的 Agent 技能目录（例如 <code>.claude/skills/&lt;name&gt;/SKILL.md</code>），SkillShelf 会原地读取并显示在这里。
+              技能库里已收录 {snapshot.skills.length} 个技能，在{isGlobal ? '全局' : `「${workspaceName}」`}启用之后才会出现在这里。
             </p>
             <div className="empty-state__actions">
-              <button type="button" className="btn btn--primary" onClick={() => setPickerOpen(true)}>
-                <LibraryBig size={15} strokeWidth={2} aria-hidden="true" />
-                从全局书库启用…
+              <button type="button" className="btn btn--primary" onClick={() => setScope(ALL_SCOPE)}>
+                <Layers size={15} strokeWidth={2} aria-hidden="true" />
+                查看全部技能
               </button>
+              {!isGlobal ? (
+                <button type="button" className="btn btn--soft" onClick={() => setPickerOpen(true)}>
+                  <LibraryBig size={15} strokeWidth={2} aria-hidden="true" />
+                  从全局书库启用…
+                </button>
+              ) : null}
             </div>
-            <p className="empty-state__hint">
-              只读取项目目录，不会移动、复制或改写其中的文件。全局书库里的技能启用到这里后会和项目技能一起显示。
-            </p>
           </section>
         )
       ) : (
@@ -871,7 +936,7 @@ export function Inventory({ searchRef }: InventoryProps) {
               <div className="batch-bar__controls">
                 <label className="batch-choice__field">
                   <span>作用域</span>
-                  {isGlobal ? (
+                  {isGlobal || isAll ? (
                     <select
                       className="select-field__control select-field__control--compact"
                       aria-label="批量操作作用域"
@@ -998,7 +1063,7 @@ export function Inventory({ searchRef }: InventoryProps) {
                   ? { height: `${Math.max(0, rowVirtualizer.getTotalSize() - scrollMargin)}px` }
                   : undefined
               }
-              aria-label={`技能目录（${scopeName} 作用域）`}
+              aria-label={isAll ? '技能目录（全部技能）' : `技能目录（${scopeName} 作用域）`}
             >
               {virtualize
                 ? rowVirtualizer.getVirtualItems().map((virtualRow) => {
@@ -1038,7 +1103,7 @@ export function Inventory({ searchRef }: InventoryProps) {
                 </button>
               </>
             ) : null}
-            {isGlobal && total > 0 ? (
+            {isGlobal || isAll ? (
               <>
                 <span className="inventory-foot__sep" aria-hidden="true">
                   ·
@@ -1053,7 +1118,7 @@ export function Inventory({ searchRef }: InventoryProps) {
       <GlobalShelfPicker
         open={pickerOpen}
         onOpenChange={setPickerOpen}
-        workspaceId={isGlobal ? null : scopeKey}
+        workspaceId={isGlobal || isAll ? null : scopeKey}
         workspaceName={workspaceName}
       />
 
@@ -1096,7 +1161,7 @@ export function Inventory({ searchRef }: InventoryProps) {
         error={removeError}
         onConfirm={() => void handleConfirmRemove()}
         description={
-          isGlobal ? (
+          isGlobal || isAll ? (
             <>
               远端技能会删除其受管副本与应用创建的链接，非应用创建的链接保留；本地技能只注销记录，
               <strong>磁盘上的本地文件保留，不会删除</strong>。被占用或有本地改动未确认的项会跳过并逐项说明。
@@ -1110,7 +1175,7 @@ export function Inventory({ searchRef }: InventoryProps) {
       >
         <div className="confirm-summary">
           <p>
-            {isGlobal
+            {isGlobal || isAll
               ? `本次选中 ${selectedSkills.length} 个：远端 ${selectedSkills.filter((skill) => skill.origin === 'remote').length} 个，本地 ${selectedSkills.filter((skill) => skill.origin === 'local').length} 个。`
               : `本次选中 ${selectedSkills.length} 个工作区技能。`}
           </p>

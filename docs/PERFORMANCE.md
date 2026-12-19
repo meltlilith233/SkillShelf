@@ -21,8 +21,8 @@
 
 | 启动 | 定义 | 到 app shell | 库存 DOM 就绪 | 库存完成绘制 | 预算 | 结果 |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| **冷启动** | 全新进程 + 全新数据目录（未清空 OS 文件缓存） | 1359 ms | 1377 ms | **1391 ms** | ≤2500 ms | 通过 |
-| **热启动** | 同环境第二次启动（配置与系统缓存已热） | 1274 ms | 1292 ms | **1303 ms** | ≤1500 ms | 通过 |
+| **冷启动** | 全新进程 + 全新数据目录（未清空 OS 文件缓存） | 1565 ms | 1584 ms | **1594 ms** | ≤2500 ms | 通过 |
+| **热启动** | 同环境第二次启动（配置与系统缓存已热） | 1430 ms | 1448 ms | **1460 ms** | ≤1500 ms | 通过 |
 
 说明：
 
@@ -36,20 +36,20 @@
 
 | 查询 | 匹配结果数 | 结果出现 | 完成绘制（elapsed） | 预算 | 结果 |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `bench-skill-417` | 1 | 4.5 ms | **18.3 ms** | ≤100 ms | 通过 |
-| `bench-skill-41` | 10 | 9.0 ms | **15.9 ms** | ≤100 ms | 通过 |
-| `bench-skill-4` | 100 | 12.4 ms | **25.2 ms** | ≤100 ms | 通过 |
-| `review`（描述命中） | 63 | 44.0 ms | **62.8 ms** | ≤100 ms | 通过 |
-| 清空搜索（回到 500 条） | 500 | 17.8 ms | **24.7 ms** | ≤100 ms | 通过 |
+| `bench-skill-417` | 1 | 4.6 ms | **19.1 ms** | ≤100 ms | 通过 |
+| `bench-skill-41` | 10 | 9.6 ms | **18.5 ms** | ≤100 ms | 通过 |
+| `bench-skill-4` | 100 | 20.6 ms | **30.3 ms** | ≤100 ms | 通过 |
+| `review`（描述命中） | 63 | 45.8 ms | **69.0 ms** | ≤100 ms | 通过 |
+| 清空搜索（回到 500 条） | 500 | 20.8 ms | **28.3 ms** | ≤100 ms | 通过 |
 
-热启动后同样查询：`bench-skill-417` 18.7 ms、`bench-skill-41` 14.2 ms、`bench-skill-4` 28.7 ms、`review` 90.0 ms。数值随机器负载有波动；多次运行的量级与结论一致（最终结果见 `scripts/benchmark.mjs` 输出）。
+热启动后同样查询：`bench-skill-417` 18.9 ms、`bench-skill-41` 17.9 ms、`bench-skill-4` 23.2 ms、`review` 74.0 ms。数值随机器负载有波动；多次运行的量级与结论一致（最终结果见 `scripts/benchmark.mjs` 输出）。
 
 ## 实现要点
 
 1. **中小型书架保持普通语义 DOM**：可见技能 ≤80 个时使用普通列表；技能行上 `content-visibility: auto` + `contain-intrinsic-size: auto 114px` 让屏外行跳过布局/绘制。
 2. **大型书架窗口化**：可见技能 >80 个时，用 [`@tanstack/react-virtual`](https://tanstack.com/virtual)（v3.15）只挂载视口附近的行（overscan 6，行高估算 114 px，逐行动态测量），以 `scrollMargin` 对齐 `.app-main` 滚动容器。500 行时首屏同时挂载约 12 行而非 500 行，筛选/清空无需重新挂载 500 个组件及其 2500 个书签控件。
 3. **筛选在输入事件内完成**：没有网络/主进程往返；`aria-live` 的精确计数仍然更新为 500 个技能的范围（例如 `显示 100 / 500 个技能`），即使 DOM 只挂载窗口内的 11 行。
-4. **验证覆盖**：`scripts/benchmark.mjs` 在 500 个技能下测量首屏挂载行数、启动与搜索响应；范围切换、启停、原位纳入、继承迁移与批量操作由 `tests/e2e/smoke.spec.ts`、`tests/e2e/catalog-flow.spec.ts` 与 `tests/e2e/scope-flow.spec.ts` 覆盖。
+4. **验证覆盖**：`scripts/benchmark.mjs` 在 500 个技能下测量首屏挂载行数、启动与搜索响应；范围切换、启停、原位纳入、继承迁移与批量操作由 `tests/e2e/smoke.spec.ts`、`tests/e2e/catalog-flow.spec.ts`、`tests/e2e/scope-flow.spec.ts` 与 `tests/e2e/all-view.spec.ts` 覆盖。
 
 ## 已知边界
 

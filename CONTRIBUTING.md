@@ -22,7 +22,7 @@ npm ci
 | `npm run build` | `electron-vite build` → `out/`（main/preload/renderer） |
 | `npm run lint` | ESLint（源码、测试、脚本） |
 | `npm run typecheck` | `tsc --noEmit`，含 renderer 与 E2E 类型 |
-| `npm run test` | Vitest 单元 + 集成（116 个测试）；`npm run test:watch` 监听 |
+| `npm run test` | Vitest 单元 + 集成（141 个测试）；`npm run test:watch` 监听 |
 | `npm run test:e2e` | 构建后用 Playwright `_electron` 跑真实 Electron E2E |
 | `npm run verify` | `lint → typecheck → test → test:e2e`；提交前的最小完整门禁 |
 | `npm run benchmark` | 500 技能/5 Agent 的启动与搜索实测，输出 JSON |
@@ -74,7 +74,7 @@ CI（[.github/workflows/ci.yml](.github/workflows/ci.yml)）在 Ubuntu 与 Windo
 ### 调试小贴士
 
 - E2E 失败时的截图、trace 在 `test-results/`（已忽略）；`npx playwright show-trace <trace.zip>` 查看。
-- 大书架（500 技能）的虚拟化窗口、挂载行数与精确计数由 `npm run benchmark` 在隔离沙箱里测量（>80 行走窗口化列表）；常规交互由 `tests/e2e` 的 `smoke` / `catalog-flow` / `scope-flow` 覆盖。
+- 大书架（500 技能）的虚拟化窗口、挂载行数与精确计数由 `npm run benchmark` 在隔离沙箱里测量（>80 行走窗口化列表）；常规交互由 `tests/e2e` 的 `smoke` / `catalog-flow` / `scope-flow` / `all-view` 覆盖。
 - 手工检查打包应用：`release/win-unpacked/SkillShelf.exe` 可直接运行；无隔离环境时会使用真实用户数据，调试沙箱请用 `node scripts/verify-packaged.mjs` 或在临时 shell 中设置上面的 `SKILLSHELF_*` 变量。
 
 ## 修改前后检查清单

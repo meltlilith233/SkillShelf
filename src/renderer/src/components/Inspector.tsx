@@ -21,6 +21,7 @@ import { cn } from '../lib/cn';
 import { copyText } from '../lib/clipboard';
 import {
   activationKey,
+  ALL_SCOPE,
   getMatrixCellState,
   scopeLabel,
   scopesOf,
@@ -428,7 +429,7 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
         </div>
       </section>
 
-      {skill.ownerScope === scopeKey ? (
+      {skill.ownerScope === scopeKey || scopeKey === ALL_SCOPE ? (
         <div className="insp-foot">
           <button
             type="button"

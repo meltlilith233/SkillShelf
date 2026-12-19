@@ -19,6 +19,7 @@ import {
 import type { ThemeSetting } from '@shared/contracts';
 import { cn } from '../lib/cn';
 import {
+  ALL_SCOPE,
   compareSkillNames,
   shelfSkillsForScope,
   skillScopeText,
@@ -48,7 +49,10 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   }, [open]);
 
   const skills = useMemo(
-    () => [...shelfSkillsForScope(snapshot, scopeKey)].sort(compareSkillNames),
+    () =>
+      [...(scopeKey === ALL_SCOPE ? snapshot.skills : shelfSkillsForScope(snapshot, scopeKey))].sort(
+        compareSkillNames,
+      ),
     [snapshot, scopeKey],
   );
 
@@ -243,12 +247,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                     className="command-item command-item--skill"
                     value={`技能 ${skill.name}`}
                     keywords={['技能', '详情', '打开', skill.name, skill.description, skill.origin]}
-                    onSelect={() =>
-                      closeThen(() => {
-                        if (skill.ownerScope !== 'global') runtime.setScope(skill.ownerScope);
-                        runtime.openSkill(skill.id);
-                      })
-                    }
+                    onSelect={() => closeThen(() => runtime.openSkill(skill.id))}
                   >
                     <span className="command-item__icon" aria-hidden="true">
                       <BookOpen size={16} strokeWidth={1.8} />

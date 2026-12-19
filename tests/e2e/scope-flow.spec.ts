@@ -189,7 +189,7 @@ test('keeps scopes independent: shelves by enabled scope, inherited move with un
   // Add a second workspace: Cursor can use the same managed skill there while Claude stays global.
   await addWorkspace(page, design, 'Design');
   await waitForInventory(page, 0);
-  await expect(page.getByRole('heading', { name: '「Design」还没有技能' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: '「Design」还没有启用任何技能' })).toBeVisible();
   await page.locator('.empty-state').getByRole('button', { name: '从全局书库启用…' }).click();
   const designPicker = page.getByRole('dialog', { name: '从全局书库启用' });
   await expect(designPicker).toBeVisible();
@@ -251,8 +251,8 @@ test('adopts a workspace in-place skill when stopping native visibility or enabl
   await expect(stopConfirm).toBeHidden();
   await expect.poll(async () => await lstatKind(managedHome)).toBe('dir');
   expect(await lstatKind(originalHome)).toBe('missing');
-  await expect(row).toContainText('受管');
-  await expect(bookmark(row, /Claude · film-review：未启用。点击在「Film」启用/)).toBeVisible();
+  // Nothing is enabled and the files left the project, so the skill waits in 全部 instead of Film's shelf.
+  await expect(skillRow(page, 'film-review')).toHaveCount(0);
   await clickToastAction(page, '已纳入管理并停用 Claude Code 对「film-review」的原位可见', '撤销');
   await expect
     .poll(async () => {

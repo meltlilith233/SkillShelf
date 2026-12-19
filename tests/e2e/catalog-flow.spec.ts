@@ -9,7 +9,7 @@ import {
   waitForInventory,
   type E2ESession,
 } from './helpers/app';
-import { openNav, skillRow } from './helpers/ui';
+import { openNav, selectScope, skillRow } from './helpers/ui';
 import { GitFixture } from '../helpers/fixtures';
 
 let session: E2ESession | null = null;
@@ -102,7 +102,9 @@ test('complete source catalog: add one skill, install more from the source, and 
   expect(snapshot.activations).toHaveLength(0);
 
   // Inventory groups remote skills by source only; there are no directory rows.
+  // Collected but never enabled skills live in 全部, not on a scope shelf.
   await openNav(page, '技能库');
+  await selectScope(page, '全部');
   await waitForInventory(page, 4);
   await expect(page.locator('.tree-group').filter({ hasText: 'acme/library' })).toBeVisible();
   await expect(page.locator('.tree-group').filter({ hasText: 'acme/library' })).toContainText('2 个技能');

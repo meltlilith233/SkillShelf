@@ -22,6 +22,9 @@ import {
 
 export const GLOBAL_SCOPE: ScopeKey = 'global';
 
+/** Inventory view that lists every collected skill, enabled or not. Never a real activation scope. */
+export const ALL_SCOPE: ScopeKey = 'all';
+
 /** Stable key for an in-flight (skill × agent × scope) activation request. */
 export function activationKey(skillId: string, agentId: string, scopeKey: ScopeKey): string {
   return `${skillId}::${agentId}::${scopeKey}`;
@@ -85,19 +88,18 @@ export function ownedSkillsForScope(snapshot: Snapshot, scopeKey: ScopeKey): Ski
 }
 
 /**
- * Skills on a scope's shelf: skills enabled in that scope, plus idle skills owned by that scope
- * (no activation anywhere). Once enabled in any scope, a skill appears only on its enabled scopes.
- * Any activation record counts so blocked or broken projections stay visible where they were enabled.
+ * A skill is on a scope's shelf when it is really there: it has an activation record in that
+ * scope, or its Home is an in-place directory owned by that scope. Any activation record counts so
+ * blocked or broken projections stay visible where they were enabled. Skills that are merely owned
+ * by the scope, or that a workspace only inherits from the global projection, stay off the shelf.
  */
 export function shelfSkillsForScope(snapshot: Snapshot, scopeKey: ScopeKey): SkillView[] {
   const inScope = new Set<string>();
-  const enabledAnywhere = new Set<string>();
   for (const relation of snapshot.activations) {
-    enabledAnywhere.add(relation.skillId);
     if (relation.scopeKey === scopeKey) inScope.add(relation.skillId);
   }
   return snapshot.skills.filter(
-    (skill) => inScope.has(skill.id) || (skill.ownerScope === scopeKey && !enabledAnywhere.has(skill.id)),
+    (skill) => inScope.has(skill.id) || (skill.placement === 'in-place' && skill.ownerScope === scopeKey),
   );
 }
 
@@ -833,6 +835,29 @@ export function summarizeSkillScope(
   }
 
   return { enabled, attention, attentionReasons, enabledAgentIds };
+}
+
+/** One skill read across every scope: enabled or needing attention anywhere. */
+export function summarizeSkillEverywhere(
+  snapshot: Snapshot,
+  skill: SkillView,
+  agents: AgentView[],
+): SkillScopeSummary {
+  const scopes = [GLOBAL_SCOPE, ...snapshot.workspaces.map((workspace) => workspace.id)];
+  const enabledAgentIds = new Set<string>();
+  const attentionReasons: string[] = [];
+  let enabled = false;
+  let attention = false;
+  for (const scopeKey of scopes) {
+    const summary = summarizeSkillScope(snapshot, skill, scopeKey, agents);
+    if (summary.enabled) enabled = true;
+    if (summary.attention) attention = true;
+    for (const agentId of summary.enabledAgentIds) enabledAgentIds.add(agentId);
+    for (const reason of summary.attentionReasons) {
+      if (!attentionReasons.includes(reason)) attentionReasons.push(reason);
+    }
+  }
+  return { enabled, attention, attentionReasons, enabledAgentIds: [...enabledAgentIds] };
 }
 
 export function compareSkillNames(a: SkillView, b: SkillView): number {
