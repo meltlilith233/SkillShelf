@@ -18,6 +18,9 @@ extraResources:
 
 asar: true
 npmRebuild: false
+electronLanguages:
+  - zh-CN
+  - en-US
 
 win:
   icon: build/icon.ico

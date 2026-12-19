@@ -59,7 +59,7 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 | `src/preload/index.ts` | `contextBridge.exposeInMainWorld('skillshelf', api)`；只暴露白名单方法。 |
 | `src/renderer/src/**` | React UI：`App`、`hooks/useRuntime`、`lib/derive` 与组件；不接触 Node/文件系统。 |
 
-`electron.vite.config.ts` 构建三个目标：main、preload 与 renderer；alias `@shared` / `@renderer` 由构建配置提供。主进程与 preload 的运行时依赖只有 `yaml`、`zod`、`write-file-atomic`（其余 UI 依赖打进 renderer bundle）。
+`electron.vite.config.ts` 构建三个目标：main、preload 与 renderer；alias `@shared` / `@renderer` 由构建配置提供。主进程与 preload 的运行时依赖只有 `yaml`、`write-file-atomic`；`zod` 打进主进程 bundle，其余 UI 依赖打进 renderer bundle。
 
 ## 3. 领域模型与不变量
 
@@ -225,7 +225,7 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 - **窗口**：Windows/Linux `frame: false`，自绘标题栏（最小化/最大化/关闭、拖动区域、双击最大化）；macOS `titleBarStyle: hiddenInset`。初始 1380×900，最小 1040×700。窄于 1250px 时检查器从 dock 变为对话框抽屉。
 - **托盘**：默认 `closeToTray: true`；关闭窗口隐藏而不是退出，后台扫描/刷新继续。托盘菜单：打开 SkillShelf、立即刷新全部来源、退出。托盘创建失败时降级为关窗退出，避免应用被隐藏后无入口。
 - **调度**：每 8 秒 `scan()`；窗口 focus 时 `scan()`；只有 `refreshIntervalMinutes > 0` 时才安排启动后 900 ms 的 `refreshAll('startup')`，并每 30 秒检查刷新到期（仅在有来源时）。`SKILLSHELF_DISABLE_AUTO=1` 只用于测试/确定性场景。
-- **资源**：`resolveResource` 兼容开发目录 `resources/` 与打包后的 `process.resourcesPath/resources/`；`electron-builder.yml` 用 `extraResources` 复制图标/托盘图片。
+- **资源**：`resolveResource` 兼容开发目录 `resources/` 与打包后的 `process.resourcesPath/resources/`；`electron-builder.yml` 用 `extraResources` 复制图标/托盘图片，`electronLanguages` 仅保留 `zh-CN` 与 `en-US`。
 - **单实例**：`requestSingleInstanceLock`；第二实例激活已有窗口。
 
 ## 10. IPC 与安全边界
@@ -245,7 +245,7 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 - **无障碍**：所有 dialog 有 Title/Description；命令面板用 cmdk；焦点可见；`aria-pressed/current/expanded/selected`；键盘可完成搜索、命令、对话框与矩阵；`prefers-reduced-motion` 关闭过渡；标题与语义色并用（不单靠颜色）；主要文本对比度经检查 ≥ WCAG AA。
 - **响应式**：1250px 断点决定 Inspector dock 或 drawer；窗口最小宽度 1040。`useThemeSetting` 处理 `system` 媒体查询，并把 `data-theme` 写到 `<html>`。
 - **虚拟化**：库存展开后的可见技能 ≤80 条走普通 `<ul>`（含分组行，行高自然）；>80 条启用 `@tanstack/react-virtual` 对扁平化后的「分组行 + 技能行」虚拟化，只挂载视口附近行（overscan 6），以 `scrollMargin` 对齐 `.app-main` 滚动容器，动态测量行高。列表面仍保留 `aria-live` 的精确计数（`共 N 个技能` / `显示 N / M 个技能`）。折叠状态按 `localStorage` 持久化，搜索或状态筛选时自动展开命中分组。
-- **样式**：`styles/{tokens,base,shell,inventory,inspector,views,dialogs,command}.css`，自托管 Newsreader / Manrope / Noto Serif SC / Noto Sans SC 字体；无 Tailwind。
+- **样式**：`styles/{tokens,base,shell,inventory,inspector,views,dialogs,command}.css`，自托管 Newsreader / Manrope / Noto Serif SC / Noto Sans SC 字体；Noto Serif SC 由 `scripts/subset-serif-font.py` 按 GB2312 与界面文案子集化，缺失字符回退系统衬线字体；无 Tailwind。
 
 ## 12. 性能设计
 

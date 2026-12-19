@@ -1,7 +1,7 @@
 import '@fontsource-variable/newsreader/index.css';
-import '@fontsource-variable/noto-serif-sc/index.css';
 import '@fontsource-variable/manrope/index.css';
 import '@fontsource-variable/noto-sans-sc/index.css';
+import './styles/noto-serif-sc.css';
 
 import './styles/tokens.css';
 import './styles/base.css';
