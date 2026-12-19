@@ -54,25 +54,36 @@ function snapshotWith(skills: SkillView[], activations: ActivationView[]): Snaps
 }
 
 describe('scope shelves', () => {
-  it('lists a global-owned skill only on the scopes where it is enabled, plus its own global shelf', () => {
+  it('keeps idle owned skills on their owner shelf and moves a skill to the scope where it is enabled', () => {
     const shared = skill('shared', 'global');
-    const snapshot = snapshotWith([shared], [activation('shared', 'codex', 'film')]);
+    const review = skill('review', 'film');
+    const idle = snapshotWith([shared, review], []);
 
-    expect(shelfSkillsForScope(snapshot, 'global').map((item) => item.id)).toEqual(['shared']);
-    expect(shelfSkillsForScope(snapshot, 'film').map((item) => item.id)).toEqual(['shared']);
-    expect(shelfSkillsForScope(snapshot, 'design')).toEqual([]);
+    expect(shelfSkillsForScope(idle, 'global').map((item) => item.id)).toEqual(['shared']);
+    expect(shelfSkillsForScope(idle, 'film').map((item) => item.id)).toEqual(['review']);
+    expect(shelfSkillsForScope(idle, 'design')).toEqual([]);
+
+    const enabledInFilm = snapshotWith([shared, review], [activation('shared', 'codex', 'film')]);
+    expect(shelfSkillsForScope(enabledInFilm, 'global')).toEqual([]);
+    expect(shelfSkillsForScope(enabledInFilm, 'film').map((item) => item.id)).toEqual(['shared', 'review']);
   });
 
-  it('lists a workspace-owned skill on its own shelf and on every scope where it is enabled', () => {
+  it('lists a workspace-owned skill on every scope where it is enabled and returns it home when disabled everywhere', () => {
     const review = skill('review', 'film');
-    const snapshot = snapshotWith(
-      [review],
-      [activation('review', 'codex', 'global'), activation('review', 'claude', 'film')],
-    );
+    const globalOnly = snapshotWith([review], [activation('review', 'codex', 'global')]);
+    expect(shelfSkillsForScope(globalOnly, 'global').map((item) => item.id)).toEqual(['review']);
+    expect(shelfSkillsForScope(globalOnly, 'film')).toEqual([]);
 
-    expect(shelfSkillsForScope(snapshot, 'film').map((item) => item.id)).toEqual(['review']);
-    expect(shelfSkillsForScope(snapshot, 'global').map((item) => item.id)).toEqual(['review']);
-    expect(shelfSkillsForScope(snapshot, 'design')).toEqual([]);
+    const both = snapshotWith([review], [
+      activation('review', 'codex', 'global'),
+      activation('review', 'claude', 'film'),
+    ]);
+    expect(shelfSkillsForScope(both, 'global').map((item) => item.id)).toEqual(['review']);
+    expect(shelfSkillsForScope(both, 'film').map((item) => item.id)).toEqual(['review']);
+
+    const disabledEverywhere = snapshotWith([review], []);
+    expect(shelfSkillsForScope(disabledEverywhere, 'film').map((item) => item.id)).toEqual(['review']);
+    expect(shelfSkillsForScope(disabledEverywhere, 'global')).toEqual([]);
   });
 
   it('keeps blocked or broken activation records visible on the shelf where they were enabled', () => {
@@ -80,6 +91,7 @@ describe('scope shelves', () => {
     const snapshot = snapshotWith([shared], [activation('shared', 'codex', 'film', 'blocked')]);
 
     expect(shelfSkillsForScope(snapshot, 'film').map((item) => item.id)).toEqual(['shared']);
+    expect(shelfSkillsForScope(snapshot, 'global')).toEqual([]);
   });
 
   it('counts only active or partial global activations as inherited and hides skills already on the workspace shelf', () => {
@@ -97,7 +109,8 @@ describe('scope shelves', () => {
     );
 
     expect(globallyEnabledSkills(snapshot).map((item) => item.id)).toEqual(['shared', 'review']);
-    expect(inheritedGlobalSkillsForScope(snapshot, 'film')).toEqual([]);
+    expect(shelfSkillsForScope(snapshot, 'film').map((item) => item.id)).toEqual(['shared']);
+    expect(inheritedGlobalSkillsForScope(snapshot, 'film').map((item) => item.id)).toEqual(['review']);
     expect(inheritedGlobalSkillsForScope(snapshot, 'design').map((item) => item.id)).toEqual(['shared', 'review']);
     expect(inheritedGlobalSkillsForScope(snapshot, 'global')).toEqual([]);
   });

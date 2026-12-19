@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { createE2EEnvironment, launchApp, readSnapshot, seedLocalSkill, waitForInventory, type E2ESession } from './helpers/app';
-import { addWorkspace, skillRow } from './helpers/ui';
+import { addWorkspace, selectScope, skillRow } from './helpers/ui';
 import { writeSkill } from '../helpers/fixtures';
 
 let session: E2ESession | null = null;
@@ -120,8 +120,16 @@ test('enables an in-place workspace skill in global scope by adopting it into th
   const globalLink = path.join(env.home, '.claude', 'skills', 'film-review');
   expect((await fs.lstat(globalLink)).isSymbolicLink()).toBe(true);
   expect(await fs.realpath(globalLink)).toBe(await fs.realpath(managedHome));
-  // The workspace tag switched to managed and the Film scope kept its ownership.
-  await expect(row).toContainText('受管');
+  // Film no longer lists it; the skill now appears on the global shelf where it is enabled.
+  await expect(skillRow(page, 'film-review')).toHaveCount(0);
+  await expect(page.locator('.workspace-inherit-note')).toContainText('另有 1 个全局启用的技能对所有工作区生效');
+  await selectScope(page, '全局');
+  await waitForInventory(page, 1);
+  const globalRow = skillRow(page, 'film-review');
+  await expect(globalRow).toContainText('受管');
+  await expect(
+    globalRow.getByRole('button', { name: /Claude · film-review：已启用并验证生效。点击停用/ }),
+  ).toBeVisible();
   const toast = page.locator('[data-sonner-toast]').filter({ hasText: '已为 Claude Code 在全局启用「film-review」' });
   await expect(toast).toContainText('本体');
   await expect(toast).toContainText(/library[\\/]workspaces/);

@@ -426,11 +426,12 @@ test('shows a skill on every shelf where it is enabled, keeping ownership out of
   await expect(globalFilmInspector).toBeVisible();
   await expect(globalFilmInspector.getByRole('button', { name: '移除技能…' })).toHaveCount(0);
 
-  // Both skills stay visible in Film, which still owns film-review.
+  // Film keeps showing the skill enabled there; film-review moved to the global shelf and is reported as inherited.
+  await expect(globalFilmInspector).toBeVisible();
   await selectScope(page, 'Film');
-  await waitForInventory(page, 2);
-  await expect(skillRow(page, 'film-review')).toBeVisible();
+  await waitForInventory(page, 1);
   await expect(skillRow(page, 'shared-kit')).toBeVisible();
-  await expect(skillRow(page, 'film-review').locator('.skill-row__check')).toHaveCount(1);
+  await expect(skillRow(page, 'film-review')).toHaveCount(0);
+  await expect(page.locator('.workspace-inherit-note')).toContainText('另有 1 个全局启用的技能对所有工作区生效');
   expect(session.errors).toEqual([]);
 });

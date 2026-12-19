@@ -85,14 +85,20 @@ export function ownedSkillsForScope(snapshot: Snapshot, scopeKey: ScopeKey): Ski
 }
 
 /**
- * Skills on a scope's shelf: owned by that scope, plus skills enabled in that scope from another owner.
+ * Skills on a scope's shelf: skills enabled in that scope, plus idle skills owned by that scope
+ * (no activation anywhere). Once enabled in any scope, a skill appears only on its enabled scopes.
  * Any activation record counts so blocked or broken projections stay visible where they were enabled.
  */
 export function shelfSkillsForScope(snapshot: Snapshot, scopeKey: ScopeKey): SkillView[] {
-  const enabled = new Set(
-    snapshot.activations.filter((relation) => relation.scopeKey === scopeKey).map((relation) => relation.skillId),
+  const inScope = new Set<string>();
+  const enabledAnywhere = new Set<string>();
+  for (const relation of snapshot.activations) {
+    enabledAnywhere.add(relation.skillId);
+    if (relation.scopeKey === scopeKey) inScope.add(relation.skillId);
+  }
+  return snapshot.skills.filter(
+    (skill) => inScope.has(skill.id) || (skill.ownerScope === scopeKey && !enabledAnywhere.has(skill.id)),
   );
-  return snapshot.skills.filter((skill) => skill.ownerScope === scopeKey || enabled.has(skill.id));
 }
 
 /** Skills whose global activation currently reaches every workspace (active or partial relations only). */
