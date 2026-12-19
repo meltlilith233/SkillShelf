@@ -23,7 +23,7 @@ import type { AgentView, BatchSummary, ScopeKey, SkillView, Snapshot } from '@sh
 import { api, errorMessage } from '../lib/api';
 import { cn } from '../lib/cn';
 import {
-  globallyEnabledSkills,
+  inheritedGlobalSkillsForScope,
   scopeLabel,
   scopesOf,
   shelfSkillsForScope,
@@ -70,7 +70,11 @@ interface GroupTreeRow {
   skillIds: string[];
   selectableIds: string[];
   collapsed: boolean;
-  selectable: boolean;
+}
+
+/** Only the scope that owns a skill's Home can select or remove it from the shelf. */
+function isOwnedInScope(skill: SkillView, scopeKey: ScopeKey): boolean {
+  return skill.ownerScope === scopeKey;
 }
 
 interface SkillTreeRow {
@@ -147,16 +151,15 @@ function flattenTree(
   const isCollapsed = (key: string): boolean => !forceExpand && collapsed.has(key);
   for (const group of groups) {
     const groupCollapsed = isCollapsed(group.key);
-    const selectableIds = group.skills.filter((skill) => skill.ownerScope === scopeKey).map((skill) => skill.id);
+    const selectableIds = group.skills.filter((skill) => isOwnedInScope(skill, scopeKey)).map((skill) => skill.id);
     rows.push({
       kind: 'group',
       key: `row:${group.key}`,
       label: group.label,
-      scopeLabel: group.kind === 'local' ? '本地托管' : '远端来源',
+      scopeLabel: group.kind === 'local' ? '本地技能' : '远端来源',
       skillIds: group.skills.map((skill) => skill.id),
       selectableIds,
       collapsed: groupCollapsed,
-      selectable: selectableIds.length > 0,
     });
     if (groupCollapsed) continue;
     for (const skill of group.skills) {
@@ -236,11 +239,7 @@ export function Inventory({ searchRef }: InventoryProps) {
   const isGlobal = scopeKey === 'global';
   const scopeName = isGlobal ? '全局' : (workspace?.name ?? '未知工作区');
   const shelfSkills = useMemo(() => shelfSkillsForScope(snapshot, scopeKey), [snapshot, scopeKey]);
-  const inheritedGlobal = useMemo(() => {
-    if (isGlobal) return [];
-    const shown = new Set(shelfSkills.map((skill) => skill.id));
-    return globallyEnabledSkills(snapshot).filter((skill) => !shown.has(skill.id));
-  }, [snapshot, isGlobal, shelfSkills]);
+  const inheritedGlobal = useMemo(() => inheritedGlobalSkillsForScope(snapshot, scopeKey), [snapshot, scopeKey]);
   const total = shelfSkills.length;
 
   // Batch Agent choice starts empty; prune ids that are no longer targetable.
@@ -517,7 +516,7 @@ export function Inventory({ searchRef }: InventoryProps) {
   const skillRowFor = (skill: SkillView, virtualRow?: { index: number; start: number }) => {
     const summary = summaries.get(skill.id);
     if (!summary) return null;
-    const selectable = skill.ownerScope === scopeKey;
+    const selectable = isOwnedInScope(skill, scopeKey);
     return (
       <SkillRow
         key={`skill:${skill.id}`}
@@ -592,7 +591,7 @@ export function Inventory({ searchRef }: InventoryProps) {
         className={cn('tree-row', 'tree-group', row.collapsed && 'is-collapsed')}
       >
         <div className="tree-row__inner">
-          {row.selectable ? (
+          {row.selectableIds.length > 0 ? (
             <Checkbox.Root
               className="checkbox"
               aria-label={`选择「${row.label}」下全部技能`}
@@ -641,6 +640,10 @@ export function Inventory({ searchRef }: InventoryProps) {
 
   const workspaceName = workspace?.name ?? scopeName;
   const scopeOptions = useMemo(() => scopesOf(snapshot), [snapshot]);
+  const scopeCounts = useMemo(
+    () => new Map(scopeOptions.map((option) => [option.key, shelfSkillsForScope(snapshot, option.key).length])),
+    [scopeOptions, snapshot],
+  );
   const batchScopeLabel = isGlobal ? scopeLabel(snapshot, batchScope) : scopeName;
 
   return (
@@ -675,7 +678,7 @@ export function Inventory({ searchRef }: InventoryProps) {
       <div className="scope-switch" role="group" aria-label="技能库范围视图">
         {scopeOptions.map((option) => {
           const active = option.key === scopeKey;
-          const count = shelfSkillsForScope(snapshot, option.key).length;
+          const count = scopeCounts.get(option.key) ?? 0;
           return (
             <button
               key={option.key}

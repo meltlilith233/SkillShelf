@@ -79,17 +79,15 @@ export function scopesOf(snapshot: Pick<Snapshot, 'workspaces'>): ScopeOption[] 
   ];
 }
 
-/** Skills that belong to the global shelf. */
-export function isGlobalOwnedSkill(skill: SkillView): boolean {
-  return skill.ownerScope === GLOBAL_SCOPE;
-}
-
 /** Skills whose Home is owned by a scope. */
 export function ownedSkillsForScope(snapshot: Snapshot, scopeKey: ScopeKey): SkillView[] {
   return snapshot.skills.filter((skill) => skill.ownerScope === scopeKey);
 }
 
-/** Skills on a scope's shelf: owned by that scope, plus skills enabled in that scope from another owner. */
+/**
+ * Skills on a scope's shelf: owned by that scope, plus skills enabled in that scope from another owner.
+ * Any activation record counts so blocked or broken projections stay visible where they were enabled.
+ */
 export function shelfSkillsForScope(snapshot: Snapshot, scopeKey: ScopeKey): SkillView[] {
   const enabled = new Set(
     snapshot.activations.filter((relation) => relation.scopeKey === scopeKey).map((relation) => relation.skillId),
@@ -97,7 +95,7 @@ export function shelfSkillsForScope(snapshot: Snapshot, scopeKey: ScopeKey): Ski
   return snapshot.skills.filter((skill) => skill.ownerScope === scopeKey || enabled.has(skill.id));
 }
 
-/** Skills enabled in the global scope; they apply to every workspace. */
+/** Skills whose global activation currently reaches every workspace (active or partial relations only). */
 export function globallyEnabledSkills(snapshot: Snapshot): SkillView[] {
   const ids = new Set(
     snapshot.activations
@@ -109,6 +107,13 @@ export function globallyEnabledSkills(snapshot: Snapshot): SkillView[] {
       .map((relation) => relation.skillId),
   );
   return snapshot.skills.filter((skill) => ids.has(skill.id));
+}
+
+/** Global activations a workspace inherits without already showing the skill on its own shelf. */
+export function inheritedGlobalSkillsForScope(snapshot: Snapshot, scopeKey: ScopeKey): SkillView[] {
+  if (scopeKey === GLOBAL_SCOPE) return [];
+  const shown = new Set(shelfSkillsForScope(snapshot, scopeKey).map((skill) => skill.id));
+  return globallyEnabledSkills(snapshot).filter((skill) => !shown.has(skill.id));
 }
 
 /* -------------------------------------------------------------------------- */

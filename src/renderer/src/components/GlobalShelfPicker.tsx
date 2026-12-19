@@ -13,8 +13,8 @@ interface GlobalShelfPickerProps {
 }
 
 /**
- * Lets a workspace enable global-shelf skills. The skill keeps living in the
- * global shelf; enabling here only writes project-level links.
+ * Lets a workspace enable skills owned by the global library. The skill keeps
+ * living under its owner; enabling here only writes project-level links.
  */
 export function GlobalShelfPicker({ open, onOpenChange, workspaceId, workspaceName }: GlobalShelfPickerProps) {
   const runtime = useRuntime();

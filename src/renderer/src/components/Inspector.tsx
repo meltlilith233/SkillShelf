@@ -428,19 +428,21 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
         </div>
       </section>
 
-      <div className="insp-foot">
-        <button
-          type="button"
-          className="btn btn--quiet btn--sm btn--danger-text"
-          onClick={() => {
-            setRemoveError(null);
-            setRemoveOpen(true);
-          }}
-        >
-          <Trash2 size={13} strokeWidth={1.8} aria-hidden="true" />
-          移除技能…
-        </button>
-      </div>
+      {skill.ownerScope === scopeKey ? (
+        <div className="insp-foot">
+          <button
+            type="button"
+            className="btn btn--quiet btn--sm btn--danger-text"
+            onClick={() => {
+              setRemoveError(null);
+              setRemoveOpen(true);
+            }}
+          >
+            <Trash2 size={13} strokeWidth={1.8} aria-hidden="true" />
+            移除技能…
+          </button>
+        </div>
+      ) : null}
 
       <ConfirmDialog
         open={removeOpen}

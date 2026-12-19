@@ -139,7 +139,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                     <Globe size={16} strokeWidth={1.8} />
                   </span>
                   <span className="command-item__label">切换到全局视图</span>
-                  <span className="command-item__meta">浏览全局书库</span>
+                  <span className="command-item__meta">浏览全局作用域</span>
                   {scopeKey === 'global' ? (
                     <span className="command-item__current">
                       <Check size={12} strokeWidth={2.2} aria-hidden="true" />
@@ -243,7 +243,12 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                     className="command-item command-item--skill"
                     value={`技能 ${skill.name}`}
                     keywords={['技能', '详情', '打开', skill.name, skill.description, skill.origin]}
-                    onSelect={() => closeThen(() => runtime.openSkill(skill.id))}
+                    onSelect={() =>
+                      closeThen(() => {
+                        if (skill.ownerScope !== 'global') runtime.setScope(skill.ownerScope);
+                        runtime.openSkill(skill.id);
+                      })
+                    }
                   >
                     <span className="command-item__icon" aria-hidden="true">
                       <BookOpen size={16} strokeWidth={1.8} />

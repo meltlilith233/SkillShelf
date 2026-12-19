@@ -421,6 +421,10 @@ test('shows a skill on every shelf where it is enabled, keeping ownership out of
   await expect(globalFilmRow.locator('.skill-row__check')).toHaveCount(0);
   await expect(globalFilmRow.locator('.skill-row__remove')).toHaveCount(0);
   await expect(skillRow(page, 'shared-kit').locator('.skill-row__check')).toHaveCount(1);
+  await globalFilmRow.locator('.skill-row__main').click();
+  const globalFilmInspector = page.getByRole('complementary', { name: /film-review.*详情/ });
+  await expect(globalFilmInspector).toBeVisible();
+  await expect(globalFilmInspector.getByRole('button', { name: '移除技能…' })).toHaveCount(0);
 
   // Both skills stay visible in Film, which still owns film-review.
   await selectScope(page, 'Film');

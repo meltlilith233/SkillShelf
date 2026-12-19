@@ -16,7 +16,7 @@ SkillShelf（技能书架）是 Electron 40 + React 19 + TypeScript strict 的�
 ```powershell
 npx tsc --noEmit -p tsconfig.json   # 含 renderer 与 E2E
 npm run lint
-npx vitest run                      # 132 个单元/集成（75 单元 + 57 集成）
+npx vitest run                      # 136 个单元/集成（79 单元 + 57 集成）
 npm run build
 npx playwright test                 # 7 条真实 Electron E2E（smoke / catalog-flow / scope-flow）
 npm run verify                      # lint → typecheck → test → test:e2e；提交前必跑
