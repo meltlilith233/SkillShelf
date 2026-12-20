@@ -51,8 +51,8 @@ Quiet Library / Calm Control Plane：暖中性纸面、墨色文字、克制的�
 | 全局库存与激活矩阵 | 远端来源与仓库目录 |
 | --- | --- |
 | ![全局库存与检查器](docs/screenshots/inventory.png) | ![远端来源与仓库目录](docs/screenshots/sources.png) |
-
-![工作区书架](docs/screenshots/workspace.png)
+| 工作区书架 | 本地技能回收站 |
+| ![工作区书架](docs/screenshots/workspace.png) | ![本地技能回收站](docs/screenshots/recycle-bin.png) |
 
 ## 安装与启动
 
