@@ -41,6 +41,7 @@ test('keeps scopes independent: shelves by enabled scope, inherited move with un
   test.setTimeout(120_000);
   const env = await createE2EEnvironment();
   await ensureDir(path.join(env.home, '.cursor'));
+  await ensureDir(path.join(env.home, '.workbuddy'));
   await seedLocalSkill(env, 'shared-kit', { description: 'A global skill shared across scopes.' });
   const film = path.join(env.root, 'project-film');
   await writeSkill(path.join(film, '.claude', 'skills'), 'film-review', { description: 'Workspace-native skill.' });
@@ -88,7 +89,7 @@ test('keeps scopes independent: shelves by enabled scope, inherited move with un
   await expect(pickerItem).toBeVisible();
   await expect(picker.locator('.shelf-picker__item').filter({ hasText: 'film-review' })).toBeVisible();
   await expect(bookmark(pickerItem, /Claude · shared-kit：继承全局启用。点击改为在此作用域启用/)).toBeVisible();
-  await bookmark(pickerItem, /Codex · shared-kit：未启用。点击在「Film」启用/).click();
+  await bookmark(pickerItem, /WorkBuddy · shared-kit：未启用。点击在「Film」启用/).click();
 
   const adoptConfirm = page.getByRole('alertdialog', { name: /在「Film」启用前先纳入管理「shared-kit」/ });
   await expect(adoptConfirm).toBeVisible();
@@ -101,10 +102,10 @@ test('keeps scopes independent: shelves by enabled scope, inherited move with un
   expect(await lstatKind(originalHome)).toBe('missing');
   const managedReal = await fs.realpath(managedHome);
   expect(await fs.realpath(globalClaudeLink)).toBe(managedReal);
-  const filmCodexLink = path.join(film, '.codex', 'skills', 'shared-kit');
-  expect(await fs.realpath(filmCodexLink)).toBe(managedReal);
+  const filmWorkBuddyLink = path.join(film, '.workbuddy', 'skills', 'shared-kit');
+  expect(await fs.realpath(filmWorkBuddyLink)).toBe(managedReal);
   await expect(
-    page.locator('[data-sonner-toast]').filter({ hasText: '已为 Codex 在Film启用「shared-kit」' }),
+    page.locator('[data-sonner-toast]').filter({ hasText: '已为 WorkBuddy 在Film启用「shared-kit」' }),
   ).toBeVisible();
 
   // Close the picker; the skill it enabled now appears on Film's shelf like any other local skill.
@@ -116,7 +117,7 @@ test('keeps scopes independent: shelves by enabled scope, inherited move with un
   await expect(page.locator('.workspace-inherit-note')).toHaveCount(0);
   const sharedRowInFilm = skillRow(page, 'shared-kit');
   await expect(sharedRowInFilm).toBeVisible();
-  await expect(bookmark(sharedRowInFilm, /Codex · shared-kit：已启用并验证生效。点击停用/)).toBeVisible();
+  await expect(bookmark(sharedRowInFilm, /WorkBuddy · shared-kit：已启用并验证生效。点击停用/)).toBeVisible();
   await expect(bookmark(sharedRowInFilm, /DSH · shared-kit：未启用。点击在「Film」启用/)).toBeVisible();
 
   // Clicking the inherited Claude bookmark asks to move it from global to Film in one step.
@@ -141,29 +142,29 @@ test('keeps scopes independent: shelves by enabled scope, inherited move with un
     .toEqual([false, 'active', 'managed']);
   expect(await lstatKind(globalClaudeLink)).toBe('missing');
   expect(await fs.realpath(filmClaudeLink)).toBe(managedReal);
-  expect(await fs.realpath(filmCodexLink)).toBe(managedReal);
+  expect(await fs.realpath(filmWorkBuddyLink)).toBe(managedReal);
   const movedToast = page.locator('[data-sonner-toast]').filter({
     hasText: '已将 Claude Code 从「全局」移到「Film」启用「shared-kit」',
   });
   await expect(movedToast).toBeVisible();
   await movedToast.getByRole('button', { name: '撤销' }).click();
 
-  // Undo puts Claude back in global and removes the Film projection, leaving Codex in Film untouched.
+  // Undo puts Claude back in global and removes the Film projection, leaving WorkBuddy in Film untouched.
   await expect
     .poll(async () => {
       const snap = await readSnapshot(page);
       const skill = snap.skills.find((s) => s.name === 'shared-kit')!;
       const claudeGlobal = snap.activations.find((item) => item.skillId === skill.id && item.agentId === 'claude-code' && item.scopeKey === 'global');
       const claudeFilm = snap.activations.find((item) => item.skillId === skill.id && item.agentId === 'claude-code' && item.scopeKey === workspaceId);
-      const codexFilm = snap.activations.find((item) => item.skillId === skill.id && item.agentId === 'codex' && item.scopeKey === workspaceId);
-      return [claudeGlobal?.status ?? null, Boolean(claudeFilm), codexFilm?.status ?? null];
+      const workbuddyFilm = snap.activations.find((item) => item.skillId === skill.id && item.agentId === 'workbuddy' && item.scopeKey === workspaceId);
+      return [claudeGlobal?.status ?? null, Boolean(claudeFilm), workbuddyFilm?.status ?? null];
     })
     .toEqual(['active', false, 'active']);
   expect(await fs.realpath(globalClaudeLink)).toBe(managedReal);
   expect(await lstatKind(filmClaudeLink)).toBe('missing');
   await expect(bookmark(skillRow(page, 'shared-kit'), /Claude · shared-kit：继承全局启用。点击改为在此作用域启用/)).toBeVisible();
 
-  // The detail matrix manages each scope separately: Codex Film can be disabled without touching Claude global.
+  // The detail matrix manages each scope separately: WorkBuddy Film can be disabled without touching Claude global.
   await skillRow(page, 'shared-kit').locator('.skill-row__main').click();
   const inspector = page.getByRole('complementary', { name: /shared-kit.*详情/ });
   await expect(inspector).toBeVisible();
@@ -171,20 +172,20 @@ test('keeps scopes independent: shelves by enabled scope, inherited move with un
   await expect(matrix.locator('th.matrix__scope')).toHaveCount(2);
   await expect(matrix.getByRole('button', { name: /Claude Code · 全局：已启用，已验证生效。点击停用/ })).toBeVisible();
   await expect(matrix.getByRole('button', { name: /Claude Code · Film：继承全局启用。点击改为仅在「Film」启用/ })).toBeVisible();
-  await expect(matrix.getByRole('button', { name: /Codex · Film：已启用，已验证生效。点击停用/ })).toBeVisible();
+  await expect(matrix.getByRole('button', { name: /WorkBuddy · Film：已启用，已验证生效。点击停用/ })).toBeVisible();
   await expect(matrix.getByRole('button', { name: /Codex · 全局：未启用。点击启用/ })).toBeVisible();
 
-  await matrix.getByRole('button', { name: /Codex · Film：已启用，已验证生效。点击停用/ }).click();
+  await matrix.getByRole('button', { name: /WorkBuddy · Film：已启用，已验证生效。点击停用/ }).click();
   await expect
     .poll(async () => {
       const snap = await readSnapshot(page);
       const skill = snap.skills.find((s) => s.name === 'shared-kit')!;
       const claudeGlobal = snap.activations.find((item) => item.skillId === skill.id && item.agentId === 'claude-code' && item.scopeKey === 'global');
-      const codexFilm = snap.activations.find((item) => item.skillId === skill.id && item.agentId === 'codex' && item.scopeKey === workspaceId);
-      return [claudeGlobal?.status ?? null, Boolean(codexFilm)];
+      const workbuddyFilm = snap.activations.find((item) => item.skillId === skill.id && item.agentId === 'workbuddy' && item.scopeKey === workspaceId);
+      return [claudeGlobal?.status ?? null, Boolean(workbuddyFilm)];
     })
     .toEqual(['active', false]);
-  expect(await lstatKind(filmCodexLink)).toBe('missing');
+  expect(await lstatKind(filmWorkBuddyLink)).toBe('missing');
   expect(await fs.realpath(globalClaudeLink)).toBe(managedReal);
 
   // Add a second workspace: Cursor can use the same managed skill there while Claude stays global.
@@ -361,7 +362,7 @@ test('shows a skill on every shelf where it is enabled, keeping ownership out of
   await expect(picker.locator('.shelf-picker__item').filter({ hasText: 'film-review' })).toBeVisible();
   await bookmark(
     picker.locator('.shelf-picker__item').filter({ hasText: 'shared-kit' }),
-    /Codex · shared-kit：未启用。点击在「Film」启用/,
+    /Cursor · shared-kit：未启用。点击在「Film」启用/,
   ).click();
   const adoptConfirm = page.getByRole('alertdialog', { name: /在「Film」启用前先纳入管理「shared-kit」/ });
   await expect(adoptConfirm).toBeVisible();
@@ -379,10 +380,10 @@ test('shows a skill on every shelf where it is enabled, keeping ownership out of
   await expect(page.locator('.tree-group').filter({ hasText: '来自全局书库' })).toHaveCount(0);
   await expect(page.locator('.tree-group').filter({ hasText: '项目技能' })).toHaveCount(0);
   await expect(page.locator('.workspace-inherit-note')).toHaveCount(0);
-  await expect(bookmark(filmSharedRow, /Codex · shared-kit：已启用并验证生效。点击停用/)).toBeVisible();
+  await expect(bookmark(filmSharedRow, /Cursor · shared-kit：已启用并验证生效。点击停用/)).toBeVisible();
   await expect(bookmark(filmSharedRow, /Claude · shared-kit：继承全局启用。点击改为在此作用域启用/)).toBeVisible();
 
-  // Global shelf still lists shared-kit; Codex is enabled only in Film.
+  // Global shelf still lists shared-kit; Cursor is enabled only in Film.
   await selectScope(page, '全局');
   await waitForInventory(page, 1);
   const globalSharedRow = skillRow(page, 'shared-kit');

@@ -218,8 +218,9 @@ describe('workspace-owned skills', () => {
     expect(claudeCell.note).toContain('Claude Code 直接读取项目里的同名技能 acestep');
     expect(claudeCell.note).toContain('SkillShelf 里的 acestep');
     expect(added.snapshot.effective[skill.id]!['codex']![ws]).toMatchObject({
-      visible: false,
-      status: 'not-visible',
+      visible: true,
+      status: 'available',
+      via: 'native',
     });
 
     // Batch activation skips the Agent-owned copy instead of creating a record or an issue.
@@ -331,7 +332,7 @@ describe('workspace-owned skills', () => {
 
     // Enabling in a workspace is refused while the skill sits in place outside it.
     await expect(
-      box.service.setActivation({ skillId: skill.id, agentId: 'codex', scopeKey: ws, enabled: true }),
+      box.service.setActivation({ skillId: skill.id, agentId: 'claude-code', scopeKey: ws, enabled: true }),
     ).rejects.toMatchObject({ code: 'VALIDATION' });
 
     const adopted = await box.service.adoptSkill({ skillId: skill.id });
@@ -712,7 +713,7 @@ describe('native workspace skill adoption', () => {
   it('only adopts workspace skills that are natively visible to the chosen Agent', async () => {
     const { ws, skillId, home } = await seedNativeProject();
     await expect(
-      box.service.convertNativeSkill({ skillId, agentId: 'codex', scopeKey: ws }),
+      box.service.convertNativeSkill({ skillId, agentId: 'claude-code', scopeKey: ws }),
     ).rejects.toMatchObject({ code: 'CONFLICT' });
     expect((await fs.lstat(home)).isSymbolicLink()).toBe(false);
 

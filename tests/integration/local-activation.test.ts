@@ -84,7 +84,12 @@ describe('local discovery and activation lifecycle', () => {
       status: 'available',
       via: 'global',
     });
-    expect(result.snapshot.effective[skill.id]!['codex']!.global.visible).toBe(false);
+    expect(result.snapshot.effective[skill.id]!['codex']!.global).toMatchObject({
+      visible: true,
+      status: 'available',
+      via: 'native',
+    });
+    expect(result.snapshot.effective[skill.id]!['workbuddy']!.global.visible).toBe(false);
 
     // Idempotent second enable does not churn the link or issue a new undo token.
     const again = await box.service.setActivation({
@@ -227,7 +232,7 @@ describe('local discovery and activation lifecycle', () => {
   });
 
   it('respects a pre-existing link in an Agent root and removes it only on explicit disable', async () => {
-    const home = await writeSkill(box.skillsDir, 'linked-skill');
+    const home = await writeSkill(path.join(box.root, 'external-skills'), 'linked-skill');
     const link = path.join(box.home, '.codex', 'skills', 'linked-skill');
     await linkDir(home, link);
     const snapshot = await box.service.scan();
@@ -248,6 +253,84 @@ describe('local discovery and activation lifecycle', () => {
     expect(disabled.verified).toBe(true);
     expect(await pathExists(link)).toBe(false);
     expect(await pathExists(home)).toBe(true);
+  });
+
+  it('declares Codex shared .agents roots and reads both project and user shared skills natively', async () => {
+    await writeSkill(path.join(box.home, '.agents', 'skills'), 'codex-home-shared');
+    const project = path.join(box.root, 'project-codex-shared');
+    const projectShared = await writeSkill(path.join(project, '.agents', 'skills'), 'codex-project-shared');
+    const added = await box.service.addWorkspace({ path: project });
+    const snapshot = await box.service.scan();
+    const codex = snapshot.agents.find((agent) => agent.id === 'codex')!;
+    expect(
+      codex.globalRoots.map((root) => ({
+        template: root.template,
+        rank: root.rank,
+        materialize: root.materialize,
+      })),
+    ).toEqual([
+      { template: '~/.codex/skills', rank: 400, materialize: true },
+      { template: '~/.agents/skills', rank: 500, materialize: false },
+    ]);
+    expect(
+      codex.projectRoots.map((root) => ({
+        template: root.template,
+        rank: root.rank,
+        materialize: root.materialize,
+      })),
+    ).toEqual([
+      { template: '<workspace>/.codex/skills', rank: 100, materialize: true },
+      { template: '<workspace>/.agents/skills', rank: 200, materialize: false },
+    ]);
+
+    const homeShared = snapshot.skills.find((item) => item.name === 'codex-home-shared')!;
+    expect(snapshot.effective[homeShared.id]!.codex!.global).toMatchObject({
+      visible: true,
+      status: 'available',
+      via: 'native',
+    });
+    const workspaceShared = snapshot.skills.find((item) => item.name === 'codex-project-shared')!;
+    expect(snapshot.effective[workspaceShared.id]!.codex![added.workspaceId]).toMatchObject({
+      visible: true,
+      status: 'available',
+      via: 'native',
+    });
+    expect(snapshot.effective[workspaceShared.id]!.codex![added.workspaceId]!.winner?.path).toBe(
+      await fs.realpath(projectShared),
+    );
+
+    // New projections still go to Codex's own writable roots, never the shared read-only roots.
+    const adopted = await box.service.adoptSkill({ skillId: homeShared.id });
+    expect(adopted.verified).toBe(true);
+    const globalEnabled = await box.service.setActivation({
+      skillId: homeShared.id,
+      agentId: 'codex',
+      scopeKey: 'global',
+      enabled: true,
+    });
+    expect(globalEnabled.verified).toBe(true);
+    const globalLink = path.join(box.home, '.codex', 'skills', 'codex-home-shared');
+    expect(await fs.realpath(globalLink)).toBe(
+      adopted.snapshot.skills.find((item) => item.id === homeShared.id)!.homePath,
+    );
+    expect(await pathExists(path.join(box.home, '.agents', 'skills', 'codex-home-shared'))).toBe(false);
+
+    await writeSkill(box.skillsDir, 'codex-ws-managed');
+    const rescanned = await box.service.scan();
+    const wsManaged = rescanned.skills.find((item) => item.name === 'codex-ws-managed')!;
+    const wsAdopted = await box.service.adoptSkill({ skillId: wsManaged.id });
+    const wsEnabled = await box.service.setActivation({
+      skillId: wsManaged.id,
+      agentId: 'codex',
+      scopeKey: added.workspaceId,
+      enabled: true,
+    });
+    expect(wsEnabled.verified).toBe(true);
+    const projectLink = path.join(project, '.codex', 'skills', 'codex-ws-managed');
+    expect(await fs.realpath(projectLink)).toBe(
+      wsAdopted.snapshot.skills.find((item) => item.id === wsManaged.id)!.homePath,
+    );
+    expect(await pathExists(path.join(project, '.agents', 'skills', 'codex-ws-managed'))).toBe(false);
   });
 
   it('adopts a pre-existing link found in a secondary multi-root Agent directory', async () => {

@@ -16,7 +16,7 @@ SkillShelf（技能书架）是 Electron 40 + React 19 + TypeScript strict 的�
 ```powershell
 npx tsc --noEmit -p tsconfig.json   # 含 renderer 与 E2E
 npm run lint
-npx vitest run                      # 148 个单元/集成（85 单元 + 63 集成）
+npx vitest run                      # 149 个单元/集成（85 单元 + 64 集成）
 npm run build
 npx playwright test                 # 9 条真实 Electron E2E（smoke / catalog-flow / scope-flow / all-view / agent-registry）
 npm run verify                      # lint → typecheck → test → test:e2e；提交前必跑
@@ -44,7 +44,7 @@ npm run verify:packaged             # 隔离沙箱冒烟 release/win-unpacked/Sk
 
 ## 已踩过的坑（不要重新引入）
 
-- 只有**全局** Agent 根目录里的真实技能目录会自动纳管到 `<data>/library/local`：之后要**更新 rootCache 条目为 symlink** 并**持久化 `localSkills`**，否则有效状态误判遮蔽或停用后技能消失。工作区项目根目录绝不走这条路径；它们原位成为工作区技能，不写 `localSkills`。默认发现目录 `~/.agents/skills` 同时是 DSH 共享根，扫描时原位发现、不搬移；仅深层嵌套在其它 Agent 根内的目录会被跳过。
+- 只有**全局** Agent 根目录里的真实技能目录会自动纳管到 `<data>/library/local`：之后要**更新 rootCache 条目为 symlink** 并**持久化 `localSkills`**，否则有效状态误判遮蔽或停用后技能消失。工作区项目根目录绝不走这条路径；它们原位成为工作区技能，不写 `localSkills`。默认发现目录 `~/.agents/skills` 同时是 DSH 与 Codex 的共享根，扫描时原位发现、不搬移（两个 Agent 对其中技能均原生可见）；仅深层嵌套在其它 Agent 根内的目录会被跳过。Codex 的项目共享根 `<工作区>/.agents/skills` 同理原生可见；新投影只写入 `.codex/skills`，探测仍只看 `.codex`。
 - 工作区项目里不同 Agent 根各放一份同名合法技能是常见布局（如 `.agents/skills` 与 `.claude/skills`）：先扫到的目录成为 Home，其余合法实体副本列入 `skill.duplicates` 并按 `via: 'agent-copy'` 对该 Agent 视为自带可用，不能按 `blocked`/遮蔽报错或计入需留意；只有全局书库技能的同名遮蔽才进入「需要留意」。直接调用 `setActivation` 启用自带副本时只返回受阻说明，不写关系记录或 issue。
 - 既有链接按本体认领：`reconcile` 第 4 步要遍历全部 `claimsById`（含受管工作区技能与全局技能）按 `homeRealPath` 找本体所有者，再登记激活 target；否则全局根里指向工作区技能本体的链接会被重复登记成全局技能。`agent-copy` 判定只认所属工作区项目根内的同名合法副本。
 - 负向校验顺序：`setActivation` 先对「已原位可见（native/agent-copy）」直接返回成功（不写链接），再校验原位技能跨范围（`VALIDATION`），再校验跨范围冲突（`CONFLICT`）；对全局原位技能（如 `~/.claude/skills`、`~/.agents/skills`）在全局范围启用可见它的 Agent 是幂等 no-op，测试跨范围拒绝要用看不到它的 Agent（如 codex）。

@@ -85,7 +85,7 @@ describe('unified multi-scope skills', () => {
 
     // An in-place skill cannot be enabled in another workspace before it is taken under management.
     await expect(
-      box.service.setActivation({ skillId: skill.id, agentId: 'codex', scopeKey: ws, enabled: true }),
+      box.service.setActivation({ skillId: skill.id, agentId: 'claude-code', scopeKey: ws, enabled: true }),
     ).rejects.toMatchObject({ code: 'VALIDATION' });
     const adopted = await box.service.adoptSkill({ skillId: skill.id });
     expect(adopted.verified).toBe(true);

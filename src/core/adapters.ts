@@ -142,7 +142,7 @@ const BUILTINS: BuiltinSpec[] = [
   {
     id: 'codex',
     name: 'Codex',
-    description: 'OpenAI Codex CLI。按约定的 .codex/skills 目录物化；本版本未在真实运行时上逐项验证加载细节。',
+    description: 'OpenAI Codex CLI。按约定的 .codex/skills 目录物化，同时读取 .agents/skills 共享目录；本版本未在真实运行时上逐项验证加载细节。',
     verification: 'convention',
     effectiveWhen: '新会话启动时',
     detectionPaths: (homeDir, workspacePaths) => [
@@ -157,6 +157,13 @@ const BUILTINS: BuiltinSpec[] = [
         rank: 400,
         materialize: true,
       },
+      {
+        relative: ['.agents', 'skills'],
+        template: '~/.agents/skills',
+        label: '共享 Agent 目录',
+        rank: 500,
+        materialize: false,
+      },
     ],
     projectRoots: () => [
       {
@@ -165,6 +172,13 @@ const BUILTINS: BuiltinSpec[] = [
         label: '项目 Codex 目录',
         rank: 100,
         materialize: true,
+      },
+      {
+        relative: ['.agents', 'skills'],
+        template: '<workspace>/.agents/skills',
+        label: '项目共享目录',
+        rank: 200,
+        materialize: false,
       },
     ],
   },

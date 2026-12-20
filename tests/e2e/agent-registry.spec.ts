@@ -52,6 +52,17 @@ test('agent registry starts as compact rows and expands details on demand', asyn
   await expect(dshToggle).toHaveAttribute('aria-expanded', 'false');
   await expect(dsh.locator('.agent-row__details')).toHaveCount(0);
 
+  const codex = agentRow(page, section, 'Codex');
+  const codexToggle = codex.locator('.agent-row__toggle');
+  await expect(codexToggle).toContainText('4 个目录');
+  await codexToggle.click();
+  const codexDetails = codex.locator('.agent-row__details');
+  await expect(codexDetails).toContainText('~/.codex/skills');
+  await expect(codexDetails).toContainText('~/.agents/skills');
+  await expect(codexDetails).toContainText('<workspace>/.codex/skills');
+  await expect(codexDetails).toContainText('<workspace>/.agents/skills');
+  await codexToggle.click();
+
   const workbuddy = agentRow(page, section, 'WorkBuddy');
   await expect(workbuddy).toHaveClass(/agent-row--undetected/);
   await expect(workbuddy.locator('.agent-row__toggle')).toContainText('未探测');

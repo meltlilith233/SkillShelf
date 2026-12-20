@@ -20,7 +20,7 @@
 | --- | --- | --- | --- | --- |
 | **DSH**（DeepSeek Harness） | `dsh` | `~/.dsh/skills`（400 / 是）；`~/.agents/skills`（500 / 共享只读） | `<工作区>/.dsh/skills`（100 / 是）；`<工作区>/.agents/skills`（200 / 只读） | `verified` |
 | **Claude Code** | `claude-code` | `~/.claude/skills`（400 / 是） | `<工作区>/.claude/skills`（100 / 是） | `convention` |
-| **Codex** | `codex` | `~/.codex/skills`（400 / 是） | `<工作区>/.codex/skills`（100 / 是） | `convention` |
+| **Codex** | `codex` | `~/.codex/skills`（400 / 是）；`~/.agents/skills`（500 / 共享只读） | `<工作区>/.codex/skills`（100 / 是）；`<工作区>/.agents/skills`（200 / 只读） | `convention` |
 | **WorkBuddy** | `workbuddy` | `~/.workbuddy/skills`（400 / 是） | `<工作区>/.workbuddy/skills`（100 / 是） | `convention` |
 | **Cursor** | `cursor` | `~/.cursor/skills`（400 / 是） | `<工作区>/.cursor/skills`（100 / 是） | `convention` |
 
@@ -56,6 +56,17 @@ DSH 会同时读取项目级与用户级的多个根，且共享根是只读的�
 - 在全局启用时，写入 `~/.dsh/skills/<name>`（rank 400）。
 - 只读共享根（`.agents/skills`）不用于创建投影；如果那里已有同名技能，它可能按优先级遮蔽或产生 `shadowed`/`inconsistent`，有效状态会如实呈现。
 - 多个根同时可见时以最低 rank 的条目为 winner；具体条目类型（本应用投影 / 原生目录 / 未纳管技能 / 占用物 / 坏链）由 `computeEffective` 判定。
+
+### Codex 的双根与优先级
+
+Codex 同时读取项目级与用户级的 `.codex/skills` 与 `.agents/skills`，优先级与 DSH 一致：
+
+1. `<工作区>/.codex/skills` — rank 100，可物化；
+2. `<工作区>/.agents/skills` — rank 200，只读共享；
+3. `~/.codex/skills` — rank 400，可物化；
+4. `~/.agents/skills` — rank 500，只读共享。
+
+因此，启用 Codex 时只在 `.codex/skills` 创建链接，`.agents/skills` 里的同名技能参与有效状态但不写入投影。直接位于 `.agents/skills` 的原位技能对 Codex 原生可见，无需再为它启用 Codex。Codex 的探测仍只依据 `~/.codex` 或工作区 `.codex`，仅存在共享目录不会把 Codex 标为已探测。
 
 ### 生效时机（声明值）
 
