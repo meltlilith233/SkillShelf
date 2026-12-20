@@ -158,7 +158,7 @@ Linux AppImage 需 `chmod +x` 并具备 FUSE（或 `--appimage-extract-and-run`�
 在 Windows 10 x64 上完成：
 
 - `npm run lint`、`npm run typecheck`、`npm run build` 通过。
-- **147 个 Vitest 测试**全部通过：85 个单元测试（GitHub 解析、技能解析/Manifest、默认目录、允许打开的路径、冲突处理动作、原生矩阵格交互、范围书架与跨范围摘要派生）与 62 个集成测试（含本地/激活/多范围独立与冲突迁移、工作区归属、自定义 Agent、原位技能纳入管理与撤销、原生技能托管/撤销/回滚与旧数据归还，真实 Git 夹具下的远端刷新/冲突/回退/移除，完整来源目录、可读命名与批量启停/移除，以及本地技能移除进回收站、恢复、彻底删除、清空、冲突拒绝与旧忽略项迁移）。
+- **148 个 Vitest 测试**全部通过：85 个单元测试（GitHub 解析、技能解析/Manifest、默认目录、允许打开的路径、冲突处理动作、原生矩阵格交互、范围书架与跨范围摘要派生）与 63 个集成测试（含本地/激活/多范围独立与冲突迁移、工作区归属、自定义 Agent、原位技能纳入管理与撤销、原生技能托管/撤销/回滚与旧数据归还，真实 Git 夹具下的远端刷新/冲突/回退/移除，完整来源目录、可读命名与批量启停/移除，以及本地技能移除进回收站、恢复、彻底删除、清空、冲突拒绝与旧忽略项迁移）。
 - **8 条真实 Electron E2E 用例**（4 个 spec）：首装与书签启停/撤销/Inspector；行内移除移入回收站、恢复并再次移除后彻底删除；原位技能跨范围启用前纳入受管库；完整来源目录补录与按来源分组库存的批量操作（含本地技能批量移除进回收站）；范围视图与工作区启用全局技能、继承书签确认迁移与撤销、矩阵按范围独立启停；原位技能停用原生可见与跨范围启用的确认、本体迁移与撤销；技能在全局与工作区分别启用后同时出现在两个书架且归属不改变书架位置；未启用的技能只在「全部」页出现并从检查器矩阵启用。
 - **Windows 安装包**：`npm run dist:win` 生成 `release/SkillShelf-Setup-0.2.0.exe`（约 99 MB）；静默安装到临时目录、运行已安装应用、验证 `app.isPackaged`、真实激活链接与关闭到托盘，再静默卸载并确认安装目录与快捷方式清理。
 - **性能预算**（500 个本地技能、5 个 Agent，实测见 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)）：冷启动 1.59 s（预算 ≤2.5 s）、热启动 1.46 s（预算 ≤1.5 s）；搜索得到 1/10/100/63 条结果分别耗时 19.1/18.5/30.3/69.0 ms，清空搜索 28.3 ms（预算 ≤100 ms）。
@@ -189,7 +189,7 @@ npm run dev             # 启动开发模式 Electron（自动清理宿主 ELECT
 npm run build           # electron-vite 构建到 out/
 npm run lint
 npm run typecheck
-npm run test            # 147 个 Vitest 单元/集成测试
+npm run test            # 148 个 Vitest 单元/集成测试
 npm run test:e2e        # 构建 + 8 条真实 Electron E2E（约 26 秒）
 npm run verify          # lint + typecheck + test + test:e2e
 npm run benchmark       # 500 技能启动/搜索实测

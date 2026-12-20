@@ -146,7 +146,7 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 - 全局归属的原位技能：本体迁入 `<data>/library/local/<技能名>`，写入 `localSkills`（`adoptedOrigin: 'global'`、`originPath`）。
 - 工作区归属的原位技能：本体迁入 `<data>/library/workspaces/<workspaceId>/<技能名>`，写入 `managedWorkspaceSkills`（保留 `ownerScope` 与 `skill.id`，写入 `originPath`）。
 
-迁移时先收集指向旧 Home 的投影链接；带 `agentId` 时该 Agent 的投影移除（停用原位可见），其余投影改指新 Home；任一步失败把本体与链接滚回原状。成功后登记内存撤销令牌（`nativeUndoEntries`，与其他撤销共用 20 条上限）；`undo` 优先匹配该表：要求原位置空闲，把本体迁回、投影改回、删除记录并重新核对；原位置被占用或受管目录已变化时拒绝且保持托管状态。`removeSkills` 移除这类技能时会按 `originPath` 尽量把本体放回原位置；`convertNativeSkill` 产生的记录没有 `originPath`，移除时文件留在受管库。
+迁移时先收集指向旧 Home 的投影链接；带 `agentId` 时该 Agent 的投影移除（停用原位可见），其余投影改指新 Home；任一步失败把本体与链接滚回原状。成功后登记内存撤销令牌（`nativeUndoEntries`，与其他撤销共用 20 条上限）；`undo` 优先匹配该表：要求原位置空闲，把本体迁回、投影改回、删除记录并重新核对；原位置被占用或受管目录已变化时拒绝且保持托管状态。`removeSkills` 移除这类受管技能时会把当前受管 Home 移入回收站，并在回收站记录里保留 `managedKind` 与 `originPath` 等信息；`convertNativeSkill` 产生的记录没有 `originPath`，移除时同样进入回收站并以 `managedKind: 'workspace'` 恢复原 ID 与受管记录。
 
 `convertNativeSkill({ skillId, agentId, scopeKey })` 是更早的原生工作区托管接口（后端与单测保留）：仅当技能归属该工作区、目标 Agent 在该工作区的 cell 为 `available` 且 `via: 'native'`（`winner.matchesHome`）时受理；全局技能、`agent-copy`、已启用或未启用格返回 `VALIDATION`/`CONFLICT`。它同样校验本体是实体目录且 `path.join(root.rootPath, skill.name)` 等于 `realpath(home)`，经 `relocateSkillHome` 迁入受管库并改写投影，写 `managedWorkspaceSkills`（无 `originPath`）；结果 `outcome: 'inactive'`、`verified` 依据回读，失败回滚，可撤销。当前 UI 的行内原生书签、矩阵 `click: 'convert-native'` 格与跨范围启用统一走 `adoptSkill` 的 `adopt-stop` / `adopt-enable` 流程，不再从界面调用 `convertNativeSkill`。
 
@@ -214,7 +214,7 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 
 ### 回收站
 
-- `restoreTrashEntry` 校验回收站路径严格位于 `<data>/trash` 内、目录真实存在、工作区归属仍注册、原位置空闲且同归属没有同名技能；然后把目录移回原位置。若原位置在数据目录内且父目录缺失会先补建父目录；数据目录外父目录缺失时拒绝恢复。受管本地/工作区技能按记录中的 `managedKind` 重新写入 `localSkills` / `managedWorkspaceSkills`（沿用原技能 ID 与原受管 Home）；原位技能由后续扫描重新发现。恢复同时清除 `ignoredLocalSkills` 命中的原路径与原技能 ID 的回收站记录；不恢复原激活关系或链接，扫描后确认是否重新出现在技能库并在消息中说明。
+- `restoreTrashEntry` 校验回收站路径严格位于 `<data>/trash` 内、目录真实存在、工作区归属仍注册、原位置空闲且同归属没有同名技能；然后把目录移回原位置。若原位置在数据目录内且父目录缺失会先补建父目录；数据目录外父目录缺失时拒绝恢复。受管本地/工作区技能按记录中的 `managedKind` 重新写入 `localSkills` / `managedWorkspaceSkills`（沿用原技能 ID 与原受管 Home）；原位技能由后续扫描重新发现。恢复同时移除当前回收站条目，并清除 `ignoredLocalSkills` 命中的原位置与恢复位置；不恢复原激活关系或链接，扫描后确认是否重新出现在技能库并在消息中说明。
 - `deleteTrashEntry` 与 `emptyTrash` 只在路径严格位于 `<data>/trash` 内时用 `removeManagedHome` 删除对应目录；单项删除不存在目录时仍清理记录。`emptyTrash` 保留删除失败的条目并在消息中列出原因。
 - `trash` 记录持久化在 `config.json`；`Snapshot.trash` 按 `removedAt` 倒序输出。
 
@@ -232,7 +232,7 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 
 ## 8. 持久化与恢复
 
-`config.json`（`ConfigState.schemaVersion = 1`）包含：settings、workspaces、customAgents、sources、remoteSkills（名称、路径、commit、manifest 基线、状态、上游移除标记、调用策略等）、localSkills（全局本地技能记录，可带 `keptInGlobal` 标记已确认的旧版工作区纳管技能；纳入管理的全局原位技能带 `originPath` 与 `adoptedOrigin: 'global'`）、managedWorkspaceSkills（纳入管理的工作区技能记录：id、ownerScope、name、description、homePath、originPath、invocation）、activations、issues、trash（回收站条目：id、skillId、name、description、ownerScope、invocation、originalHomePath、trashPath、removedAt 与可选 managedKind/originPath/adoptedOrigin/keptInGlobal）、ignoredLocalSkills（旧配置遗留的忽略路径，启动时迁移后清空）、lastRefreshAt。原位工作区技能不持久化，由项目目录实时扫描得出；受管工作区技能由 `managedWorkspaceSkills` 记录加载。已废弃的单值范围字段会被 zod 剥离。
+`config.json`（`ConfigState.schemaVersion = 1`）包含：settings、workspaces、customAgents、sources、remoteSkills（名称、路径、commit、manifest 基线、状态、上游移除标记、调用策略等）、localSkills（全局本地技能记录，可带 `keptInGlobal` 标记已确认的旧版工作区纳管技能；纳入管理的全局原位技能带 `originPath` 与 `adoptedOrigin: 'global'`）、managedWorkspaceSkills（纳入管理的工作区技能记录：id、ownerScope、name、description、homePath、originPath、invocation）、activations、issues、trash（回收站条目：id、skillId、name、description、ownerScope、invocation、originalHomePath、trashPath、removedAt 与可选 managedKind/originPath/adoptedOrigin/keptInGlobal）、ignoredLocalSkills（旧配置遗留的忽略路径；启动时把仍存在的合法目录迁入回收站，失效路径丢弃，符号链接或非法技能保留在忽略表）、lastRefreshAt。原位工作区技能不持久化，由项目目录实时扫描得出；受管工作区技能由 `managedWorkspaceSkills` 记录加载。已废弃的单值范围字段会被 zod 剥离。
 
 - 使用 `write-file-atomic` 写入；zod 校验整个文档。损坏时把原文件备份为 `config.corrupt-<timestamp>.json`，以默认配置继续启动并生成 `config-recovered` 诊断，而不是阻塞启动。
 - 激活目标路径、来源与技能记录均保存绝对路径；Home 移动或目录链接被外部替换后，scan 会以真实状态修正并生成 issue。

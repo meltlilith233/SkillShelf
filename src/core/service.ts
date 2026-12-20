@@ -554,10 +554,15 @@ export class SkillshelfService {
     if (pending.length === 0) return;
     const remaining: string[] = [];
     for (const raw of pending) {
-      const real = await fs.realpath(raw).catch(() => null);
-      if (!real) continue;
-      const stat = await fs.lstat(real).catch(() => null);
-      if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) {
+      const rawPath = path.resolve(raw);
+      const rawStat = await fs.lstat(rawPath).catch(() => null);
+      if (!rawStat) continue;
+      if (!rawStat.isDirectory() || rawStat.isSymbolicLink()) {
+        remaining.push(raw);
+        continue;
+      }
+      const real = await fs.realpath(rawPath).catch(() => null);
+      if (!real) {
         remaining.push(raw);
         continue;
       }
@@ -579,7 +584,7 @@ export class SkillshelfService {
       );
       try {
         await ensureDir(this.trashDir);
-        await relocateSkillHome({ sourceDir: real, targetDir: trashPath, libraryDir: this.libraryDir });
+        await relocateSkillHome({ sourceDir: real, targetDir: trashPath });
       } catch {
         remaining.push(raw);
         continue;
@@ -2902,7 +2907,7 @@ export class SkillshelfService {
         );
       }
       const projectionLinks = await this.projectionLinksForHome(skill.id, homeReal);
-      await relocateSkillHome({ sourceDir: homeReal, targetDir: targetHome, libraryDir: this.libraryDir });
+      await relocateSkillHome({ sourceDir: homeReal, targetDir: targetHome });
       try {
         for (const link of projectionLinks) {
           await removeDirectoryLink(link.path);
@@ -2918,7 +2923,7 @@ export class SkillshelfService {
           }
         }
         try {
-          await relocateSkillHome({ sourceDir: targetHome, targetDir: homeReal, libraryDir: this.libraryDir });
+          await relocateSkillHome({ sourceDir: targetHome, targetDir: homeReal });
           for (const link of projectionLinks) {
             await createDirectoryLink(homeReal, link.path, this.platform).catch(() => undefined);
           }
@@ -3059,7 +3064,7 @@ export class SkillshelfService {
       }
     }
     const linksToMove = projectionLinks.filter((link) => !disabledPaths.has(pathKey(link.path)));
-    await relocateSkillHome({ sourceDir: homeReal, targetDir: targetHome, libraryDir: this.libraryDir });
+    await relocateSkillHome({ sourceDir: homeReal, targetDir: targetHome });
     const managedReal = await fs.realpath(targetHome).catch(() => targetHome);
     try {
       for (const link of linksToMove) {
@@ -3081,7 +3086,7 @@ export class SkillshelfService {
         }
       }
       try {
-        await relocateSkillHome({ sourceDir: managedReal, targetDir: homeReal, libraryDir: this.libraryDir });
+        await relocateSkillHome({ sourceDir: managedReal, targetDir: homeReal });
         for (const link of projectionLinks) {
           await createDirectoryLink(homeReal, link.path, this.platform).catch(() => undefined);
         }
@@ -3199,7 +3204,6 @@ export class SkillshelfService {
       await relocateSkillHome({
         sourceDir: managedReal,
         targetDir: entry.originalHomePath,
-        libraryDir: this.libraryDir,
       });
       const homeReal = await fs.realpath(entry.originalHomePath).catch(() => entry.originalHomePath);
       try {
@@ -3217,7 +3221,7 @@ export class SkillshelfService {
           }
         }
         try {
-          await relocateSkillHome({ sourceDir: homeReal, targetDir: managedReal, libraryDir: this.libraryDir });
+          await relocateSkillHome({ sourceDir: homeReal, targetDir: managedReal });
           for (const link of projections) {
             await createDirectoryLink(managedReal, link.path, this.platform).catch(() => undefined);
           }
@@ -4781,7 +4785,7 @@ export class SkillshelfService {
         const trashPath = path.join(this.trashDir, `${entryId}--${readableSegment(skill.name, 'skill')}`);
         try {
           await ensureDir(this.trashDir);
-          await relocateSkillHome({ sourceDir: homeReal, targetDir: trashPath, libraryDir: this.libraryDir });
+          await relocateSkillHome({ sourceDir: homeReal, targetDir: trashPath });
         } catch (error) {
           push({ outcome: 'failed', message: `移除失败：${errorMessage(error)}` });
           continue;
@@ -4824,7 +4828,7 @@ export class SkillshelfService {
             message: `已移除「${skill.name}」；目录已移入回收站（${shownTrash}），可在左侧「回收站」恢复或彻底删除。`,
           });
         } catch (error) {
-          await relocateSkillHome({ sourceDir: trashPath, targetDir: homeReal, libraryDir: this.libraryDir }).catch(
+          await relocateSkillHome({ sourceDir: trashPath, targetDir: homeReal }).catch(
             () => undefined,
           );
           push({ outcome: 'failed', message: `移除失败：${errorMessage(error)}` });
@@ -4854,10 +4858,14 @@ export class SkillshelfService {
       if (!isStrictlyInside(this.trashDir, entry.trashPath)) {
         throw new AppError('FS_ERROR', '回收站项目路径不合法，无法恢复。');
       }
-      const sourceReal = await fs.realpath(entry.trashPath).catch(() => null);
-      const sourceStat = sourceReal ? await fs.lstat(sourceReal).catch(() => null) : null;
-      if (!sourceReal || !sourceStat || !sourceStat.isDirectory() || sourceStat.isSymbolicLink()) {
+      const entryStat = await fs.lstat(entry.trashPath).catch(() => null);
+      if (!entryStat || !entryStat.isDirectory()) {
         throw new AppError('NOT_FOUND', '回收站里的技能目录已不存在，只能彻底删除这项记录。');
+      }
+      const trashRootReal = await fs.realpath(this.trashDir).catch(() => path.resolve(this.trashDir));
+      const sourceReal = await fs.realpath(entry.trashPath).catch(() => null);
+      if (!sourceReal || !isStrictlyInside(trashRootReal, sourceReal)) {
+        throw new AppError('FS_ERROR', '回收站项目目录不在回收站范围内，拒绝恢复。');
       }
       if (entry.ownerScope !== SCOPE_GLOBAL && !this.state.workspaces.some((item) => item.id === entry.ownerScope)) {
         throw new AppError('CONFLICT', '这项技能所属的工作区已移除，无法恢复到技能库；可以彻底删除。');
@@ -4888,7 +4896,6 @@ export class SkillshelfService {
         await relocateSkillHome({
           sourceDir: sourceReal,
           targetDir: entry.originalHomePath,
-          libraryDir: this.libraryDir,
         });
       } catch (error) {
         throw new AppError('FS_ERROR', `恢复未完成：${errorMessage(error)}`);
@@ -4955,7 +4962,7 @@ export class SkillshelfService {
         throw new AppError('FS_ERROR', '回收站项目路径不合法，拒绝删除。');
       }
       const exists = await fs
-        .stat(entry.trashPath)
+        .lstat(entry.trashPath)
         .then((stat) => stat.isDirectory())
         .catch(() => false);
       if (exists) await removeManagedHome(this.trashDir, entry.trashPath);
@@ -4985,7 +4992,7 @@ export class SkillshelfService {
         }
         try {
           const exists = await fs
-            .stat(entry.trashPath)
+            .lstat(entry.trashPath)
             .then((stat) => stat.isDirectory())
             .catch(() => false);
           if (exists) await removeManagedHome(this.trashDir, entry.trashPath);

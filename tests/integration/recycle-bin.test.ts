@@ -172,6 +172,24 @@ describe('recycle bin', () => {
     expect(await pathExists(entry.trashPath)).toBe(false);
   });
 
+  it('rejects restoring when the same owner scope already has a skill with the same name', async () => {
+    await writeSkill(box.skillsDir, 'clash-name');
+    const scanned = await box.service.scan();
+    const original = scanned.skills.find((item) => item.name === 'clash-name')!;
+    await box.service.adoptSkill({ skillId: original.id });
+    const removed = await box.service.removeSkills({ skillIds: [original.id] });
+    const entry = removed.snapshot.trash[0]!;
+
+    await writeSkill(box.skillsDir, 'clash-name');
+    const occupied = await box.service.scan();
+    expect(occupied.skills.some((item) => item.name === 'clash-name')).toBe(true);
+    await expect(box.service.restoreTrashEntry({ entryId: entry.id })).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(await pathExists(entry.trashPath)).toBe(true);
+    const after = await box.service.scan();
+    expect(after.trash).toHaveLength(1);
+    expect(after.skills.some((item) => item.name === 'clash-name')).toBe(true);
+  });
+
   it('migrates directories left in ignoredLocalSkills into the recycle bin on startup', async () => {
     const legacyDir = await writeSkill(box.skillsDir, 'legacy-ignored');
     const config = {

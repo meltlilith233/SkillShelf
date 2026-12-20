@@ -302,9 +302,8 @@ export async function restoreAdoptedDirectory(params: {
 export async function relocateSkillHome(params: {
   sourceDir: string;
   targetDir: string;
-  libraryDir: string;
 }): Promise<void> {
-  const { sourceDir, targetDir, libraryDir } = params;
+  const { sourceDir, targetDir } = params;
   if (samePath(sourceDir, targetDir)) return;
   const sourceStat = await fs.lstat(sourceDir).catch(() => null);
   if (!sourceStat || !sourceStat.isDirectory() || sourceStat.isSymbolicLink()) {
@@ -344,11 +343,12 @@ export async function relocateSkillHome(params: {
     return;
   }
 
-  // Cross-volume: copy into staging, verify, publish, move the source aside,
-  // verify again, and only then delete the old copy.
-  const stagingRoot = path.join(libraryDir, '.staging');
-  await ensureDir(stagingRoot);
-  const staging = path.join(stagingRoot, `relocate-${crypto.randomBytes(6).toString('hex')}`);
+  // Cross-volume: copy into staging on the target volume, verify, publish,
+  // move the source aside, verify again, and only then delete the old copy.
+  const staging = path.join(
+    path.dirname(targetDir),
+    `.skillshelf-relocate-${crypto.randomBytes(6).toString('hex')}.tmp`,
+  );
   const backup = path.join(
     path.dirname(sourceDir),
     `.skillshelf-relocate-${crypto.randomBytes(6).toString('hex')}.bak`,
