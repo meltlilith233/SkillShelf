@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import * as Switch from '@radix-ui/react-switch';
 import {
   BookCopy,
@@ -74,6 +74,125 @@ function RootTemplates({ roots }: { roots: RootInfo[] }) {
   );
 }
 
+interface AgentRowProps {
+  agent: AgentView;
+  expanded: boolean;
+  onToggle: () => void;
+  onRemove?: () => void;
+}
+
+function AgentRow({ agent, expanded, onToggle, onRemove }: AgentRowProps) {
+  const panelId = useId();
+  const isCustom = !agent.builtin;
+  const description = agent.description?.trim();
+  const rootCount = isCustom
+    ? Number(Boolean(agent.custom?.globalDir)) + Number(Boolean(agent.custom?.projectSubdir))
+    : agent.globalRoots.length + agent.projectRoots.length;
+  const verificationHint = VERIFICATION_HINTS[agent.verification];
+
+  return (
+    <li
+      className={cn(
+        'agent-row',
+        !isCustom && !agent.detected && 'agent-row--undetected',
+        expanded && 'is-open',
+      )}
+    >
+      <div className="agent-row__bar">
+        <button
+          type="button"
+          className="agent-row__toggle"
+          aria-expanded={expanded}
+          aria-controls={panelId}
+          onClick={onToggle}
+        >
+          <AgentGlyph agent={agent} size={28} />
+          <span className="agent-row__name">{agent.name}</span>
+          {!isCustom ? (
+            <span
+              className={cn('agent-state', agent.detected ? 'agent-state--on' : 'agent-state--off')}
+            >
+              <span className="agent-state__dot" aria-hidden="true" />
+              {agent.detected ? '已探测' : '未探测'}
+            </span>
+          ) : null}
+          <span className="agent-row__spacer" />
+          <span className="agent-row__meta">
+            {rootCount > 0 ? `${rootCount} 个目录` : '未声明目录'}
+          </span>
+          <span className="verify-tag" title={verificationHint}>
+            {VERIFICATION_LABELS[agent.verification]}
+          </span>
+          <ChevronDown className="agent-row__chevron" size={15} strokeWidth={1.9} aria-hidden="true" />
+        </button>
+        {onRemove ? (
+          <button
+            type="button"
+            className="btn btn--quiet btn--sm btn--danger-text agent-row__remove"
+            aria-label={`移除自定义 Agent ${agent.name}`}
+            onClick={onRemove}
+          >
+            <Trash2 size={14} strokeWidth={1.8} aria-hidden="true" />
+            移除…
+          </button>
+        ) : null}
+      </div>
+      {expanded ? (
+        <div className="agent-row__details" id={panelId}>
+          {description ? <p className="agent-row__desc">{description}</p> : null}
+          <p className="agent-row__verify">
+            {VERIFICATION_LABELS[agent.verification]}：{verificationHint}。
+          </p>
+          {isCustom ? (
+            <dl className="agent-facts">
+              <div className="agent-facts__wide">
+                <dt>全局目录</dt>
+                <dd>
+                  <code>{agent.custom?.globalDir ?? '—'}</code>
+                </dd>
+              </div>
+              <div className="agent-facts__wide">
+                <dt>项目目录</dt>
+                <dd>
+                  <code>&lt;工作区&gt;/{agent.custom?.projectSubdir ?? '—'}</code>
+                </dd>
+              </div>
+              <div className="agent-facts__wide">
+                <dt>生效时机</dt>
+                <dd>{agent.effectiveWhen?.trim() || '由 Agent 决定'}</dd>
+              </div>
+            </dl>
+          ) : (
+            <dl className="agent-facts">
+              <div className="agent-facts__wide">
+                <dt>生效时机</dt>
+                <dd>{agent.effectiveWhen?.trim() || '由 Agent 决定'}</dd>
+              </div>
+              <div className="agent-facts__wide">
+                <dt>全局根目录</dt>
+                <dd>
+                  <RootTemplates roots={agent.globalRoots} />
+                </dd>
+              </div>
+              <div className="agent-facts__wide">
+                <dt>项目根目录</dt>
+                <dd>
+                  <RootTemplates roots={agent.projectRoots} />
+                </dd>
+              </div>
+            </dl>
+          )}
+          {!isCustom && !agent.detected ? (
+            <p className="agent-row__note">
+              没有在本机探测到这个 Agent 的目录，暂不可启用。初始化对应 Agent 后重新扫描，它就会出现。
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+    </li>
+  );
+}
+
 const THEME_OPTIONS: { value: ThemeSetting; icon: typeof Sun }[] = [
   { value: 'system', icon: Monitor },
   { value: 'light', icon: Sun },
@@ -113,8 +232,21 @@ export function Settings() {
   const [removingWorkspace, setRemovingWorkspace] = useState(false);
   const [removeWorkspaceError, setRemoveWorkspaceError] = useState<string | null>(null);
 
+  const [expandedAgents, setExpandedAgents] = useState<ReadonlySet<string>>(() => new Set());
+
+  const toggleAgent = (id: string): void => {
+    setExpandedAgents((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
   const builtinAgents = snapshot.agents.filter((agent) => agent.builtin);
   const customAgents = snapshot.agents.filter((agent) => !agent.builtin);
+  const detectedBuiltinCount = builtinAgents.filter((agent) => agent.detected).length;
+  const materialization = snapshot.agents[0]?.materialization;
   const defaultDirView: LocalDirView =
     snapshot.localDirs.find((dir) => dir.isDefault) ?? {
       path: app.defaultLocalDir,
@@ -607,67 +739,28 @@ export function Settings() {
           title="Agent 注册表"
           intro={
             <p>
-              内置 Agent 依据本机目录自动探测；未探测到的内置 Agent 不参与启用。验证级别说明 SkillShelf
-              对其解析约定的确信程度，自定义 Agent 一律为“未验证”。
+              内置 Agent 依据本机目录自动探测，未探测到的不参与启用。验证级别说明 SkillShelf
+              对其解析约定的确信程度。
             </p>
           }
         >
           <div className="registry-head">
             <h3 className="registry-subtitle">内置 Agent</h3>
-            <span className="registry-count">{builtinAgents.length}</span>
+            <span className="registry-count">
+              已探测 {detectedBuiltinCount} / {builtinAgents.length}
+            </span>
           </div>
           {builtinAgents.length === 0 ? (
             <p className="settings-empty">没有内置 Agent 信息。</p>
           ) : (
             <ul className="agent-list">
               {builtinAgents.map((agent) => (
-                <li className="agent-row" key={agent.id}>
-                  <div className="agent-row__head">
-                    <AgentGlyph agent={agent} size={32} />
-                    <div className="agent-row__title-wrap">
-                      <h4 className="agent-row__name">{agent.name}</h4>
-                      <p className="agent-row__desc">{agent.description}</p>
-                    </div>
-                    <div className="agent-row__tags">
-                      <span className={cn('stamp', agent.detected ? 'stamp--ok' : 'stamp--muted')}>
-                        {agent.detected ? '已探测' : '未探测'}
-                      </span>
-                      <span
-                        className={cn('verify-tag', `verify-tag--${agent.verification}`)}
-                        title={VERIFICATION_HINTS[agent.verification]}
-                      >
-                        {VERIFICATION_LABELS[agent.verification]}
-                      </span>
-                    </div>
-                  </div>
-                  <dl className="agent-facts">
-                    <div className="agent-facts__wide">
-                      <dt>生效时机</dt>
-                      <dd>{agent.effectiveWhen?.trim() || '由 Agent 决定'}</dd>
-                    </div>
-                    <div>
-                      <dt>物化方式</dt>
-                      <dd>{MATERIALIZATION_LABELS[agent.materialization]}（链接到唯一本体）</dd>
-                    </div>
-                    <div className="agent-facts__wide">
-                      <dt>全局根目录</dt>
-                      <dd>
-                        <RootTemplates roots={agent.globalRoots} />
-                      </dd>
-                    </div>
-                    <div className="agent-facts__wide">
-                      <dt>项目根目录</dt>
-                      <dd>
-                        <RootTemplates roots={agent.projectRoots} />
-                      </dd>
-                    </div>
-                  </dl>
-                  {!agent.detected ? (
-                    <p className="agent-row__note">
-                      没有在本机探测到这个 Agent 的目录，暂不可启用。初始化对应 Agent 后重新扫描，它就会出现。
-                    </p>
-                  ) : null}
-                </li>
+                <AgentRow
+                  key={agent.id}
+                  agent={agent}
+                  expanded={expandedAgents.has(agent.id)}
+                  onToggle={() => toggleAgent(agent.id)}
+                />
               ))}
             </ul>
           )}
@@ -689,58 +782,24 @@ export function Settings() {
           ) : (
             <ul className="agent-list">
               {customAgents.map((agent) => (
-                <li className="agent-row" key={agent.id}>
-                  <div className="agent-row__head">
-                    <AgentGlyph agent={agent} size={32} />
-                    <div className="agent-row__title-wrap">
-                      <h4 className="agent-row__name">{agent.name}</h4>
-                      <p className="agent-row__desc">{agent.description?.trim() || '自定义 Agent'}</p>
-                    </div>
-                    <div className="agent-row__tags">
-                      <span className="stamp stamp--muted">自定义</span>
-                      <span className="verify-tag verify-tag--unverified" title={VERIFICATION_HINTS.unverified}>
-                        未验证
-                      </span>
-                      <button
-                        type="button"
-                        className="btn btn--quiet btn--sm btn--danger-text"
-                        aria-label={`移除自定义 Agent ${agent.name}`}
-                        onClick={() => {
-                          setRemoveAgentError(null);
-                          setRemoveAgentTarget(agent);
-                        }}
-                      >
-                        <Trash2 size={14} strokeWidth={1.8} aria-hidden="true" />
-                        移除…
-                      </button>
-                    </div>
-                  </div>
-                  <dl className="agent-facts">
-                    <div className="agent-facts__wide">
-                      <dt>全局目录</dt>
-                      <dd>
-                        <code>{agent.custom?.globalDir ?? '—'}</code>
-                      </dd>
-                    </div>
-                    <div className="agent-facts__wide">
-                      <dt>项目目录</dt>
-                      <dd>
-                        <code>&lt;工作区&gt;/{agent.custom?.projectSubdir ?? '—'}</code>
-                      </dd>
-                    </div>
-                    <div className="agent-facts__wide">
-                      <dt>生效时机</dt>
-                      <dd>{agent.effectiveWhen?.trim() || '由 Agent 决定'}</dd>
-                    </div>
-                    <div>
-                      <dt>物化方式</dt>
-                      <dd>{MATERIALIZATION_LABELS[agent.materialization]}</dd>
-                    </div>
-                  </dl>
-                </li>
+                <AgentRow
+                  key={agent.id}
+                  agent={agent}
+                  expanded={expandedAgents.has(agent.id)}
+                  onToggle={() => toggleAgent(agent.id)}
+                  onRemove={() => {
+                    setRemoveAgentError(null);
+                    setRemoveAgentTarget(agent);
+                  }}
+                />
               ))}
             </ul>
           )}
+          {materialization ? (
+            <p className="agent-footnote">
+              启用时，SkillShelf 用{MATERIALIZATION_LABELS[materialization]}把 Agent 目录里的技能指向唯一本体。
+            </p>
+          ) : null}
         </Section>
 
         <Section
