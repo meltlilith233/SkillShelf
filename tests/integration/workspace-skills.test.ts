@@ -298,7 +298,7 @@ describe('workspace-owned skills', () => {
     expect(removed.snapshot.activations).toHaveLength(0);
   });
 
-  it('hides a removed workspace skill without deleting the project directory and keeps it hidden', async () => {
+  it('moves a removed workspace skill directory into the recycle bin', async () => {
     await writeSkill(box.skillsDir, 'global-kept');
     const project = path.join(box.root, 'project-hide');
     const projectSkill = await writeSkill(path.join(project, '.claude', 'skills'), 'hidden-skill');
@@ -306,12 +306,15 @@ describe('workspace-owned skills', () => {
     const skill = added.snapshot.skills.find((item) => item.name === 'hidden-skill')!;
     const removed = await box.service.removeSkills({ skillIds: [skill.id] });
     expect(removed.results[0]).toMatchObject({ outcome: 'ok' });
-    expect(removed.results[0]?.preservedPath).toBeTruthy();
+    expect(removed.results[0]?.trashId).toBeTruthy();
     expect(removed.snapshot.skills.some((item) => item.name === 'hidden-skill')).toBe(false);
     expect(removed.snapshot.skills.some((item) => item.name === 'global-kept' && item.ownerScope === 'global')).toBe(
       true,
     );
-    expect(await pathExists(projectSkill)).toBe(true);
+    expect(await pathExists(projectSkill)).toBe(false);
+    const trashEntry = removed.snapshot.trash.find((entry) => entry.id === removed.results[0]?.trashId)!;
+    expect(trashEntry).toMatchObject({ name: 'hidden-skill', ownerScope: added.workspaceId, originalHomePath: projectSkill });
+    expect(await pathExists(path.join(trashEntry.trashPath, 'SKILL.md'))).toBe(true);
     const rescanned = await box.service.scan();
     expect(rescanned.skills.some((item) => item.name === 'hidden-skill')).toBe(false);
   });
@@ -741,7 +744,7 @@ describe('native workspace skill adoption', () => {
     expect(await pathExists(globalSkill)).toBe(true);
   });
 
-  it('keeps managed files on disk when the skill or its workspace is removed', async () => {
+  it('moves a managed workspace skill into the recycle bin when removed and keeps its files when only the workspace is removed', async () => {
     const first = await seedNativeProject();
     const converted = await box.service.convertNativeSkill({
       skillId: first.skillId,
@@ -753,7 +756,11 @@ describe('native workspace skill adoption', () => {
 
     const removedSkill = await box.service.removeSkills({ skillIds: [first.skillId] });
     expect(removedSkill.results[0]).toMatchObject({ outcome: 'ok' });
-    expect(await pathExists(managedHome)).toBe(true);
+    expect(removedSkill.results[0]?.trashId).toBeTruthy();
+    expect(await pathExists(managedHome)).toBe(false);
+    const trashEntry = removedSkill.snapshot.trash.find((entry) => entry.id === removedSkill.results[0]?.trashId)!;
+    expect(trashEntry.originalHomePath).toBe(managedHome);
+    expect(await pathExists(path.join(trashEntry.trashPath, 'SKILL.md'))).toBe(true);
     expect(removedSkill.snapshot.skills.some((item) => item.id === first.skillId)).toBe(false);
     expect(await pathExists(first.workbuddyLink)).toBe(false);
     const rescanned = await box.service.scan();

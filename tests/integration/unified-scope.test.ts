@@ -129,7 +129,7 @@ describe('unified multi-scope skills', () => {
     expect(await pathExists(path.join(project, '.codex', 'skills', 'portable-skill'))).toBe(true);
   });
 
-  it('removes an in-place skill without touching files, and puts an adopted skill back on removal', async () => {
+  it('moves in-place and adopted skills into the recycle bin on removal', async () => {
     const project = path.join(box.root, 'project-remove');
     const a = await writeSkill(path.join(project, '.claude', 'skills'), 'keep-me');
     const b = await writeSkill(path.join(project, '.agents', 'skills'), 'adopted-then-removed');
@@ -141,11 +141,15 @@ describe('unified multi-scope skills', () => {
     const removedInPlace = await box.service.removeSkills({ skillIds: [keep.id] });
     expect(removedInPlace.results[0]).toMatchObject({ outcome: 'ok' });
     expect(removedInPlace.snapshot.skills.some((item) => item.id === keep.id)).toBe(false);
-    expect(await pathExists(a)).toBe(true);
+    expect(await pathExists(a)).toBe(false);
+    const keepTrash = removedInPlace.snapshot.trash.find((entry) => entry.id === removedInPlace.results[0]?.trashId)!;
+    expect(keepTrash.originalHomePath).toBe(a);
+    expect(keepTrash.name).toBe('keep-me');
+    expect(await pathExists(keepTrash.trashPath)).toBe(true);
     const rescan = await box.service.scan();
     expect(rescan.skills.some((item) => item.id === keep.id)).toBe(false);
 
-    // Adopt into the managed library, then remove: the folder returns to its origin and is not rediscovered.
+    // Adopt into the managed library, then remove: the managed home moves into the recycle bin instead of returning to the origin.
     const adopted = await box.service.adoptSkill({ skillId: adoptedSkill.id });
     expect(adopted.verified).toBe(true);
     const managedPath = adopted.snapshot.skills.find((item) => item.id === adoptedSkill.id)!.homePath;
@@ -153,11 +157,13 @@ describe('unified multi-scope skills', () => {
     const removedAdopted = await box.service.removeSkills({ skillIds: [adoptedSkill.id] });
     expect(removedAdopted.results[0]).toMatchObject({ outcome: 'ok' });
     expect(removedAdopted.snapshot.skills.some((item) => item.id === adoptedSkill.id)).toBe(false);
-    expect(await pathExists(b)).toBe(true);
+    expect(await pathExists(b)).toBe(false);
     expect(await pathExists(managedPath)).toBe(false);
+    const adoptedTrash = removedAdopted.snapshot.trash.find((entry) => entry.id === removedAdopted.results[0]?.trashId)!;
+    expect(adoptedTrash.originalHomePath).toBe(managedPath);
+    expect(await pathExists(adoptedTrash.trashPath)).toBe(true);
     const again = await box.service.scan();
     expect(again.skills.some((item) => item.id === adoptedSkill.id)).toBe(false);
-    expect(removedAdopted.results[0]?.preservedPath).toBeTruthy();
     expect(ws).toBeTruthy();
   });
 });

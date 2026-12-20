@@ -68,6 +68,8 @@ const batchRemoveSkillsSchema = z.object({
   includeLocalChanges: z.boolean().optional(),
 });
 
+const trashEntrySchema = z.object({ entryId: z.string() });
+
 const undoSchema = z.object({ undoToken: z.string() });
 
 const resolveIssueSchema = z.object({
@@ -151,6 +153,9 @@ export function registerIpc(context: IpcContext): void {
   );
   handle(IPC_CHANNELS.batchSetActivation, (raw) => service.setBatchActivation(parse(batchActivationSchema, raw)));
   handle(IPC_CHANNELS.batchRemoveSkills, (raw) => service.removeSkills(parse(batchRemoveSkillsSchema, raw)));
+  handle(IPC_CHANNELS.restoreTrashEntry, (raw) => service.restoreTrashEntry(parse(trashEntrySchema, raw)));
+  handle(IPC_CHANNELS.deleteTrashEntry, (raw) => service.deleteTrashEntry(parse(trashEntrySchema, raw)));
+  handle(IPC_CHANNELS.emptyTrash, () => service.emptyTrash());
   handle(IPC_CHANNELS.undo, (raw): Promise<ActivationResult> => service.undo(parse(undoSchema, raw)));
   handle(IPC_CHANNELS.resolveIssue, (raw): Promise<MutationResult> =>
     service.resolveIssue(parse(resolveIssueSchema, raw)),

@@ -17,7 +17,7 @@ import type {
 } from '@shared/contracts';
 import type { MatrixCellState } from '../lib/derive';
 
-export type View = 'inventory' | 'sources' | 'settings';
+export type View = 'inventory' | 'sources' | 'trash' | 'settings';
 export type InventoryFilter = 'all' | 'enabled' | 'attention';
 
 export type IssueResolution = { ok: true; message: string } | { ok: false; error: string };

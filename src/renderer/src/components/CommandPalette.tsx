@@ -15,6 +15,7 @@ import {
   Search,
   Settings as SettingsIcon,
   Sun,
+  Trash2,
 } from 'lucide-react';
 import type { ThemeSetting } from '@shared/contracts';
 import { cn } from '../lib/cn';
@@ -24,7 +25,7 @@ import {
   skillScopeText,
 } from '../lib/derive';
 import { THEME_LABELS } from '../lib/labels';
-import { useRuntime } from '../hooks/useRuntime';
+import { useRuntime, type View } from '../hooks/useRuntime';
 import { Kbd } from './ui';
 
 interface CommandPaletteProps {
@@ -54,7 +55,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     window.setTimeout(action, 0);
   };
 
-  const go = (view: 'inventory' | 'sources' | 'settings'): void => {
+  const go = (view: View): void => {
     closeThen(() => runtime.goToView(view));
   };
 
@@ -110,6 +111,20 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
                   </span>
                   <span className="command-item__label">远端来源</span>
                   <span className="command-item__meta">{snapshot.sources.length} 个来源</span>
+                </Command.Item>
+                <Command.Item
+                  className="command-item"
+                  value="前往 回收站 已移除 本地技能 trash recycle bin"
+                  keywords={['回收站', '移除', '删除', '恢复', 'trash', 'recycle']}
+                  onSelect={() => go('trash')}
+                >
+                  <span className="command-item__icon" aria-hidden="true">
+                    <Trash2 size={16} strokeWidth={1.8} />
+                  </span>
+                  <span className="command-item__label">回收站</span>
+                  <span className="command-item__meta">
+                    {snapshot.trash.length > 0 ? `${snapshot.trash.length} 项已移除的本地技能` : '暂存已移除的本地技能'}
+                  </span>
                 </Command.Item>
                 <Command.Item
                   className="command-item"

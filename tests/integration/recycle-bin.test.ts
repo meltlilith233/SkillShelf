@@ -1,0 +1,214 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { SkillshelfService } from '../../src/core/service';
+import { createSandbox, ensureDir, pathExists, writeSkill, type Sandbox } from '../helpers/fixtures';
+
+let box: Sandbox;
+
+beforeEach(async () => {
+  box = await createSandbox();
+  await Promise.all(
+    ['.claude', '.codex', '.dsh', '.workbuddy', '.cursor'].map((dir) => ensureDir(path.join(box.home, dir))),
+  );
+  await box.service.scan();
+});
+
+afterEach(async () => {
+  await box?.cleanup();
+});
+
+describe('recycle bin', () => {
+  it('moves a removed in-place local skill into the bin and restores it to its original location', async () => {
+    const original = await writeSkill(box.skillsDir, 'restore-me', {
+      files: { 'assets/note.txt': 'kept in trash\n' },
+    });
+    const scanned = await box.service.scan();
+    const skill = scanned.skills.find((item) => item.name === 'restore-me')!;
+    expect(skill).toBeTruthy();
+    const enabled = await box.service.setActivation({
+      skillId: skill.id,
+      agentId: 'claude-code',
+      scopeKey: 'global',
+      enabled: true,
+    });
+    expect(enabled.verified).toBe(true);
+    const link = path.join(box.home, '.claude', 'skills', 'restore-me');
+    expect(await pathExists(link)).toBe(true);
+
+    const removed = await box.service.removeSkills({ skillIds: [skill.id] });
+    expect(removed.results[0]).toMatchObject({ outcome: 'ok' });
+    expect(await pathExists(original)).toBe(false);
+    expect(await pathExists(link)).toBe(false);
+    expect(removed.snapshot.skills.some((item) => item.id === skill.id)).toBe(false);
+    expect(removed.snapshot.activations).toHaveLength(0);
+    const entry = removed.snapshot.trash.find((item) => item.id === removed.results[0]?.trashId)!;
+    expect(entry).toMatchObject({
+      skillId: skill.id,
+      name: 'restore-me',
+      ownerScope: 'global',
+      ownerScopeLabel: '全局',
+      originalHomePath: skill.homePath,
+    });
+    expect(await pathExists(path.join(entry.trashPath, 'assets', 'note.txt'))).toBe(true);
+
+    const restored = await box.service.restoreTrashEntry({ entryId: entry.id });
+    expect(restored.message).toContain('重新纳入技能库');
+    expect(restored.snapshot.trash).toHaveLength(0);
+    expect(await pathExists(original)).toBe(true);
+    expect(await fs.readFile(path.join(original, 'assets', 'note.txt'), 'utf8')).toBe('kept in trash\n');
+    const returned = restored.snapshot.skills.find((item) => item.name === 'restore-me')!;
+    expect(returned).toMatchObject({
+      id: skill.id,
+      origin: 'local',
+      placement: 'in-place',
+      ownerScope: 'global',
+      homePath: await fs.realpath(original),
+    });
+    // Restoring brings the content back into the shelf; previous activations stay off.
+    expect(restored.snapshot.activations).toHaveLength(0);
+
+    const reenabled = await box.service.setActivation({
+      skillId: returned.id,
+      agentId: 'claude-code',
+      scopeKey: 'global',
+      enabled: true,
+    });
+    expect(reenabled.verified).toBe(true);
+    expect(await pathExists(link)).toBe(true);
+  });
+
+  it('restores managed local and managed workspace skills under their original ids and managed homes', async () => {
+    await writeSkill(box.skillsDir, 'managed-local');
+    const scanned = await box.service.scan();
+    const local = scanned.skills.find((item) => item.name === 'managed-local')!;
+    const adoptedLocal = await box.service.adoptSkill({ skillId: local.id });
+    expect(adoptedLocal.verified).toBe(true);
+    const managedLocalHome = adoptedLocal.snapshot.skills.find((item) => item.id === local.id)!.homePath;
+    expect(managedLocalHome.startsWith(box.data)).toBe(true);
+
+    const removedLocal = await box.service.removeSkills({ skillIds: [local.id] });
+    const localTrash = removedLocal.snapshot.trash[0]!;
+    expect(localTrash.originalHomePath).toBe(managedLocalHome);
+    const restoredLocal = await box.service.restoreTrashEntry({ entryId: localTrash.id });
+    expect(restoredLocal.snapshot.skills.find((item) => item.id === local.id)).toMatchObject({
+      id: local.id,
+      placement: 'managed',
+      ownerScope: 'global',
+      homePath: await fs.realpath(managedLocalHome),
+    });
+
+    const project = path.join(box.root, 'project-restore-managed');
+    await writeSkill(path.join(project, '.claude', 'skills'), 'managed-workspace');
+    const added = await box.service.addWorkspace({ path: project });
+    const wsSkill = added.snapshot.skills.find((item) => item.name === 'managed-workspace')!;
+    const adoptedWs = await box.service.adoptSkill({ skillId: wsSkill.id });
+    expect(adoptedWs.verified).toBe(true);
+    const managedWsHome = adoptedWs.snapshot.skills.find((item) => item.id === wsSkill.id)!.homePath;
+    expect(managedWsHome.startsWith(box.data)).toBe(true);
+
+    const removedWs = await box.service.removeSkills({ skillIds: [wsSkill.id] });
+    const wsTrash = removedWs.snapshot.trash[0]!;
+    expect(wsTrash).toMatchObject({ name: 'managed-workspace', ownerScope: added.workspaceId });
+    const restoredWs = await box.service.restoreTrashEntry({ entryId: wsTrash.id });
+    expect(restoredWs.snapshot.skills.find((item) => item.id === wsSkill.id)).toMatchObject({
+      id: wsSkill.id,
+      placement: 'managed',
+      ownerScope: added.workspaceId,
+      homePath: await fs.realpath(managedWsHome),
+    });
+    expect(restoredWs.snapshot.trash).toHaveLength(0);
+  });
+
+  it('keeps the trash entry when the original location is occupied and supports permanent deletion', async () => {
+    await writeSkill(box.skillsDir, 'blocked-restore');
+    const scanned = await box.service.scan();
+    const skill = scanned.skills.find((item) => item.name === 'blocked-restore')!;
+    const removed = await box.service.removeSkills({ skillIds: [skill.id] });
+    const entry = removed.snapshot.trash[0]!;
+
+    const occupied = path.join(box.skillsDir, 'blocked-restore');
+    await ensureDir(occupied);
+    await fs.writeFile(path.join(occupied, 'occupant.txt'), 'stay\n', 'utf8');
+    await expect(box.service.restoreTrashEntry({ entryId: entry.id })).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(await fs.readFile(path.join(occupied, 'occupant.txt'), 'utf8')).toBe('stay\n');
+    expect(await pathExists(entry.trashPath)).toBe(true);
+    expect((await box.service.scan()).trash).toHaveLength(1);
+
+    const deleted = await box.service.deleteTrashEntry({ entryId: entry.id });
+    expect(deleted.snapshot.trash).toHaveLength(0);
+    expect(await pathExists(entry.trashPath)).toBe(false);
+    expect(await fs.readFile(path.join(occupied, 'occupant.txt'), 'utf8')).toBe('stay\n');
+
+    await writeSkill(box.skillsDir, 'empty-one');
+    await writeSkill(box.skillsDir, 'empty-two');
+    const both = await box.service.scan();
+    const ids = both.skills.filter((item) => item.name.startsWith('empty-')).map((item) => item.id);
+    const batchRemoved = await box.service.removeSkills({ skillIds: ids });
+    expect(batchRemoved.snapshot.trash).toHaveLength(2);
+    const trashPaths = batchRemoved.snapshot.trash.map((item) => item.trashPath);
+    const emptied = await box.service.emptyTrash();
+    expect(emptied.snapshot.trash).toHaveLength(0);
+    for (const trashPath of trashPaths) {
+      expect(await pathExists(trashPath)).toBe(false);
+    }
+    const emptyAgain = await box.service.emptyTrash();
+    expect(emptyAgain.message).toContain('已经是空的');
+  });
+
+  it('rejects restoring a workspace skill after its workspace was removed, while still allowing permanent deletion', async () => {
+    const project = path.join(box.root, 'project-trash-orphan');
+    await writeSkill(path.join(project, '.claude', 'skills'), 'orphan-in-bin');
+    const added = await box.service.addWorkspace({ path: project });
+    const skill = added.snapshot.skills.find((item) => item.name === 'orphan-in-bin')!;
+    const removed = await box.service.removeSkills({ skillIds: [skill.id] });
+    const entry = removed.snapshot.trash[0]!;
+    await box.service.removeWorkspace({ workspaceId: added.workspaceId });
+
+    await expect(box.service.restoreTrashEntry({ entryId: entry.id })).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(await pathExists(entry.trashPath)).toBe(true);
+    const cleaned = await box.service.deleteTrashEntry({ entryId: entry.id });
+    expect(cleaned.snapshot.trash).toHaveLength(0);
+    expect(await pathExists(entry.trashPath)).toBe(false);
+  });
+
+  it('migrates directories left in ignoredLocalSkills into the recycle bin on startup', async () => {
+    const legacyDir = await writeSkill(box.skillsDir, 'legacy-ignored');
+    const config = {
+      schemaVersion: 1,
+      settings: {
+        refreshIntervalMinutes: 0,
+        closeToTray: true,
+        theme: 'system',
+        localDiscoveryDirs: [],
+      },
+      workspaces: [],
+      customAgents: [],
+      sources: [],
+      remoteSkills: [],
+      localSkills: [],
+      managedWorkspaceSkills: [],
+      activations: [],
+      issues: [],
+      trash: [],
+      ignoredLocalSkills: [legacyDir],
+    };
+    await fs.writeFile(path.join(box.data, 'config.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+    const service = new SkillshelfService({ homeDir: box.home, dataDir: box.data });
+    const snapshot = await service.init();
+    expect(snapshot.skills.some((item) => item.name === 'legacy-ignored')).toBe(false);
+    expect(snapshot.trash).toHaveLength(1);
+    const entry = snapshot.trash[0]!;
+    expect(entry).toMatchObject({ name: 'legacy-ignored', originalHomePath: legacyDir });
+    expect(await pathExists(legacyDir)).toBe(false);
+    expect(await pathExists(path.join(entry.trashPath, 'SKILL.md'))).toBe(true);
+    const saved = JSON.parse(await fs.readFile(path.join(box.data, 'config.json'), 'utf8')) as {
+      ignoredLocalSkills: string[];
+    };
+    expect(saved.ignoredLocalSkills).toEqual([]);
+
+    const restored = await service.restoreTrashEntry({ entryId: entry.id });
+    expect(restored.snapshot.skills.some((item) => item.name === 'legacy-ignored')).toBe(true);
+    expect(await pathExists(legacyDir)).toBe(true);
+  });
+});

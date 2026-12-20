@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { expect, test } from '@playwright/test';
 import { createE2EEnvironment, launchApp, readSnapshot, seedLocalSkill, waitForInventory, type E2ESession } from './helpers/app';
-import { addWorkspace, selectScope, skillRow } from './helpers/ui';
+import { addWorkspace, openNav, selectScope, skillRow } from './helpers/ui';
 import { writeSkill } from '../helpers/fixtures';
 
 let session: E2ESession | null = null;
@@ -54,13 +54,14 @@ test('first run shows one inventory and enables one Agent in one click, with und
   expect(session.errors).toEqual([]);
 });
 
-test('removes a skill straight from its row without touching the original folder', async () => {
+test('removes a local skill into the recycle bin, restores it, and can delete it permanently', async () => {
   const env = await createE2EEnvironment();
   await seedLocalSkill(env, 'no-longer-needed', { description: 'An unwanted local skill.' });
   session = await launchApp(env);
   const { page } = session;
   await waitForInventory(page, 1);
-  const row = skillRow(page, 'no-longer-needed');
+  const original = path.join(env.skillsDir, 'no-longer-needed');
+  let row = skillRow(page, 'no-longer-needed');
 
   await row.getByRole('button', { name: '移除「no-longer-needed」' }).click();
   const confirm = page.getByRole('alertdialog', { name: /从技能库移除「no-longer-needed」/ });
@@ -69,12 +70,43 @@ test('removes a skill straight from its row without touching the original folder
   await expect(confirm).toBeHidden();
   await expect(skillRow(page, 'no-longer-needed')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: '技能库还空着' })).toBeVisible();
+  expect((await fs.lstat(original).catch(() => null))).toBeNull();
 
-  // The original folder stays on disk and is not rediscovered.
-  expect((await fs.lstat(path.join(env.skillsDir, 'no-longer-needed'))).isDirectory()).toBe(true);
+  // The trash entry survives a reload and the removed directory is not rediscovered.
   await page.reload();
   await waitForInventory(page, 0);
   await expect(skillRow(page, 'no-longer-needed')).toHaveCount(0);
+  await openNav(page, '回收站');
+  const trashCard = page.locator('.trash-card').filter({ hasText: 'no-longer-needed' });
+  await expect(trashCard).toBeVisible();
+  await expect(trashCard).toContainText('~/.agents/skills/no-longer-needed');
+
+  await trashCard.getByRole('button', { name: '恢复「no-longer-needed」' }).click();
+  await expect(trashCard).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '回收站是空的' })).toBeVisible();
+  expect((await fs.lstat(original)).isDirectory()).toBe(true);
+  await openNav(page, '技能库');
+  await waitForInventory(page, 1);
+  row = skillRow(page, 'no-longer-needed');
+  await expect(row).toBeVisible();
+
+  // Remove again, then permanently delete from the recycle bin.
+  await row.getByRole('button', { name: '移除「no-longer-needed」' }).click();
+  await page
+    .getByRole('alertdialog', { name: /从技能库移除「no-longer-needed」/ })
+    .getByRole('button', { name: '移除', exact: true })
+    .click();
+  await expect(skillRow(page, 'no-longer-needed')).toHaveCount(0);
+  await openNav(page, '回收站');
+  await expect(trashCard).toBeVisible();
+  await trashCard.getByRole('button', { name: '彻底删除「no-longer-needed」' }).click();
+  const deleteConfirm = page.getByRole('alertdialog', { name: '彻底删除「no-longer-needed」？' });
+  await expect(deleteConfirm).toBeVisible();
+  await deleteConfirm.getByRole('button', { name: '彻底删除', exact: true }).click();
+  await expect(deleteConfirm).toBeHidden();
+  await expect(trashCard).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: '回收站是空的' })).toBeVisible();
+  expect((await fs.lstat(original).catch(() => null))).toBeNull();
   expect(session.errors).toEqual([]);
 });
 

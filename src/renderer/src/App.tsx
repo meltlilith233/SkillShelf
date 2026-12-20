@@ -41,6 +41,7 @@ import { Sidebar } from './components/Sidebar';
 import { Inventory } from './components/Inventory';
 import { Inspector } from './components/Inspector';
 import { Sources } from './components/Sources';
+import { RecycleBin } from './components/RecycleBin';
 import { Settings } from './components/Settings';
 import { CommandPalette } from './components/CommandPalette';
 import { AddSourceDialog } from './components/AddSourceDialog';
@@ -950,6 +951,7 @@ export default function App() {
             <main className="app-main" id="main" ref={mainRef} tabIndex={-1}>
               {view === 'inventory' ? <Inventory searchRef={searchInputRef} /> : null}
               {view === 'sources' ? <Sources /> : null}
+              {view === 'trash' ? <RecycleBin /> : null}
               {view === 'settings' ? <Settings /> : null}
             </main>
             {view === 'inventory' && selectedSkill && isWide ? (

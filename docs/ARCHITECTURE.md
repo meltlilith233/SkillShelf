@@ -10,7 +10,7 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 - **有效状态**从真实目录重新推导，不从操作返回值猜测。
 - 远端技能由**基线 Manifest**保护：只做可验证的替换；有本地改动就不静默覆盖。
 - 本地技能只发现与托管，不改写内容；既有链接被识别，不粗暴重建。
-- 破坏性操作需要确认；常规激活可撤销；移除工作区/自定义 Agent 不删除本体和未纳管文件。
+- 破坏性操作需要确认；常规激活可撤销；移除本地技能把目录移入回收站（可恢复、彻底删除或清空）；移除工作区/自定义 Agent 不删除本体和未纳管文件。
 - Agent 差异全部封装在适配器（`src/core/adapters.ts`）里；核心与 UI 不写死 Agent 名称或目录（UI 只显示适配器给出的声明）。
 
 ## 2. 运行时拓扑
@@ -67,18 +67,19 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 
 - **SkillView**：`id/name/description/origin/ownerScope/homePath/homeDisplayPath/managedHome?/managedHomePath?/managedHomeDisplayPath?/remote?/status/invocation/duplicates`。`ownerScope` 为 `global` 或所属工作区 id：范围书架列出在该范围有激活记录的技能，以及本体就在该范围文件里的技能（`shelfSkillsForScope`），未启用的技能只在「全部」视图出现；归属只决定本体管理与移除入口。`status` 只对远端技能有意义（`ready | drifted | conflict | update-failed | upstream-removed | local-retained`）；本地为 `ready`。原位工作区技能不写入 `localSkills`，由扫描根据项目 Agent 根目录实时生成，id 由 `workspaceSkillId(ownerScope, homePath)` 计算；经 `adoptSkill` 纳入管理的工作区技能由 `managedWorkspaceSkills` 加载（全局原位技能纳入后写入 `localSkills` 并位于 `library/local`），`managedHome: true`，沿用原 id、归属与激活关系，`managedHomePath/managedHomeDisplayPath` 给出受管库位置（未纳入的工作区技能用它预览迁移目标）。`SkillView` 没有单值 `scope` 字段，激活范围由 `snapshot.activations` 的实际关系推导。
 - **SourceView**：来源的仓库引用、resolved ref、最近 commit/检查/刷新状态、已安装技能名、完整仓库技能目录 `skills`（含 `installed | available | blocked` 状态）与未收录数量。
+- **TrashEntryView**：回收站中的本地技能：原技能 ID、名称、描述、归属 `ownerScope/ownerScopeLabel`、原位置 `originalHomePath/originalHomeDisplayPath`、当前目录 `trashPath/trashDisplayPath` 与 `removedAt`。
 - **ActivationView**：`skillId × agentId × scopeKey`，带一个或多个 `targets`（同 Agent 多根时可能多个），每个 target 有实际路径、根标签、`createdBy: 'app' | 'existing'` 及回读健康度。
 - **EffectiveIndex**：`[agentId][scopeKey][skillId] → EffectiveCell`，由真实根目录存在性推导，不从激活记录复制。
 - **Issue**：需要处理的问题（本地改动、冲突、更新失败、上游移除、激活异常、旧版工作区纳管迁移），显示在技能检查器与来源页。
 - **RefreshReport**：单次来源刷新的即时结果（`updated | up-to-date | attention | failed` 与变更摘要），只随本次调用返回，不写入配置。
-- **Snapshot**：以上全部 + workspaces、agents、settings、localDirs、diagnostics、lastRefreshAt、revision、scannedAt。`revision` 只在快照指纹变化时递增。
+- **Snapshot**：以上全部 + workspaces、agents、settings、localDirs、trash、diagnostics、lastRefreshAt、revision、scannedAt。`revision` 只在快照指纹变化时递增。
 
 ### 必须保持的不变量
 
 | 不变量 | 代码中的保证 |
 | --- | --- |
 | **I1 单一本体** | 每个技能有一个权威 Home：全局技能位于 `library/`、本地发现/既有链接位置或 `library/local/<技能名>`；工作区技能通常是项目 Agent 目录中的原位目录，不复制、不搬移，只有用户显式确认纳入管理后才移入 `<data>/library/workspaces/<workspaceId>/<技能名>` 并由 `managedWorkspaceSkills` 记录（全局归属的原位技能纳入后迁入 `<data>/library/local/<技能名>` 并写入 `localSkills`）；原位置不保留真实目录，既有投影改指新 Home。全局与不同工作区允许同名技能，各自是独立实体；同一工作区/全局内的重复副本只保留一个 Home 并生成 `duplicate-local` 诊断。 |
-| **I2 投影式激活** | 启用创建指向 Home 的目录链接；停用只移除链接与记录。任何停用路径都不删除 Home；移除来源只删除其明确管理的远端副本；移除单个本地技能只注销记录并保留磁盘目录。 |
+| **I2 投影式激活** | 启用创建指向 Home 的目录链接；停用只移除链接与记录。任何停用路径都不删除 Home；移除来源只删除其明确管理的远端副本；移除单个本地技能把当前 Home 目录移入 `<data>/trash` 回收站并清理激活记录，远端技能移除删除受管副本且不进入回收站。 |
 | **I3 作用域语义** | 归属决定技能由谁管理与从哪里移除：范围书架只列出真正在该范围的技能（该范围有激活记录，或本体就在该范围文件里的原位技能），仅归属该范围而既未启用也不在该范围文件里的技能不上书架，只出现在「全部」视图。全局视图与工作区视图统一按「来源 / 本地」分组（`shelfSkillsForScope`）。技能可在任意范围启用；同一技能可同时在全局和多个工作区生效，各范围关系独立启停、互不迁移。同一 `(技能 × Agent)` 不能同时在全局和任何工作区生效：工作区目标与全局关系冲突，全局目标与任一工作区关系冲突；同范围直接拒绝（`CONFLICT`，带 `details.conflicts`），带 `replaceConflicts: true` 时先停用旧范围再启用新范围，失败/被占用回滚恢复旧范围。全局写入 Agent 全局根；工作区写项目根。工作区 context 合并项目根 + 全局根，按根 rank 排序；全局激活不能在工作区单独屏蔽，但可确认把该 Agent 从全局移到工作区启用。原位技能要启用到原位置以外的范围必须先 `adoptSkill`（否则 `VALIDATION`）。`effective` 对所有范围按真实根目录计算，工作区技能在其他范围不再固定不可用。 |
 | **I4 来源生命周期** | 本地技能只读托管、不参与刷新；远端技能由 `RemoteSkillRecord.manifest` 基线保护，刷新只更新 Home。 |
 | **I5 有效状态优先** | UI 的「已启用」由 `activations` 回读结果 + `effective` 推导；`getBookmarkState` 区分 `on / inherited / anomaly / native / blocked / off`，不拿意图冒充成功。 |
@@ -100,7 +101,7 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 
 ### `reconcileInternal` 的关键顺序
 
-0. **旧版工作区纳管恢复**：扫描占名之前处理 `library/local` 中带工作区激活的本地记录；`findWorkspaceRestoreTarget` 只在「仅被一个工作区、单个位于项目内的链接引用，且无全局激活」时给出唯一候选，`restoreAdoptedDirectory` 校验内容后把目录放回原项目位置并删除书库副本与旧记录。存在全局启用、多个工作区或链接不匹配等歧义时保留在全局书库，并维护 `workspace-adoption` issue（`restore-to-workspace` / `keep-in-global`；`keptInGlobal` 记录用户的保留选择）。
+0. **旧版工作区纳管恢复**：扫描占名之前处理 `library/local` 中带工作区激活的本地记录；`findWorkspaceRestoreTarget` 只在「仅被一个工作区、单个位于项目内的链接引用，且无全局激活」时给出唯一候选，`restoreAdoptedDirectory` 校验内容后把目录放回原项目位置并删除书库副本与旧记录。存在全局启用、多个工作区或链接不匹配等歧义时保留在全局书库，并维护 `workspace-adoption` issue（`restore-to-workspace` / `keep-in-global`；`keptInGlobal` 记录用户的保留选择）。`init` 另会把旧配置 `ignoredLocalSkills` 中仍存在的合法技能目录移入 `<data>/trash` 生成回收站记录；`reconcile` 先清理 `trash` 中目录已不存在的记录。
 1. **占名**：远端记录先占名（防止本地同名劫持远端技能），再加载 `localSkills` 持久记录（仅全局书库）。
 2. **本地发现**：扫描 `~/.agents/skills` 与 `localDiscoveryDirs`，合法技能保留原位、只读、自动出现；不跟随符号链接越过发现根。默认目录本身是 DSH 的共享根，会按原目录内技能扫描；嵌套在其他 Agent 根内的自定义目录会跳过并生成 `local-dir-overlap`。
 3. **全局 Agent 根目录里的真实目录技能**：仅对 `scopeKey === 'global'` 的根自动纳管到 `<data>/library/local/<技能名>`（重名追加序号），原位置留下目录链接，保证原有可用性；写入 `localSkills`，创建 `createdBy: 'app'` 的激活记录，并更新根缓存（否则会把新链接误判为遮蔽）。工作区根目录绝不执行这一步。
@@ -209,7 +210,13 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 ### 批量启停与移除
 
 - `setBatchActivation` 对 `skill × agent` 逐项执行启用或停用并一次回读验证：启用跳过已有 active 关系、原生可见（技能副本就在该 Agent 扫描目录中）、工作区技能的项目自带同名副本（`via: 'agent-copy'`）、同一 `(技能 × Agent)` 已在相对范围启用的冲突项（工作区目标已有全局关系，全局目标已有任一工作区关系，跳过并提示旧范围），以及原位技能跨范围项（提示先纳入管理）；停用跳过未启用的项。目标被占用记为跳过并附原因，单项异常不影响其余项；每个结果带 `ok | skipped | failed` 与验证后消息。工作区视图批量作用域固定为当前工作区，全局视图可选作用域；批量 Agent 默认不选。
-- `removeSkills` 逐项移除技能：远端技能校验本地改动（`includeLocalChanges` 未确认时跳过）与被占用/部分阻塞的投影，清理应用创建的链接与激活记录、保留非应用创建的既有链接、删除受管副本；全局本地技能只移除记录与激活关系、把目录加入 `ignoredLocalSkills` 以阻止再次自动纳管；工作区技能只清理其激活关系并把当前 Home 加入 `ignoredLocalSkills`，原位技能保留项目目录、受管技能删除 `managedWorkspaceSkills` 记录并保留受管库目录，均在结果中返回 `preservedPath`；经 `adoptSkill` 纳入且带 `originPath` 的技能会尽量把本体放回原目录。每项独立回执，失败不改动其它项。
+- `removeSkills` 逐项移除技能：远端技能校验本地改动（`includeLocalChanges` 未确认时跳过）与被占用/部分阻塞的投影，清理应用创建的链接与激活记录、保留非应用创建的既有链接、删除受管副本，来源记录与仓库目录保留以便重新收录，不进入回收站；本地技能（全局/工作区原位与受管记录）先校验 Home 真实存在，用 `relocateSkillHome` 把当前 Home 移入 `<data>/trash/<entryId>--<技能名>`，再清理该技能的全部激活记录、删除 `localSkills` / `managedWorkspaceSkills` 记录、关闭 issue，并写入 `trash` 记录（保留 `skillId`、原位置、`managedKind`、`originPath`、`adoptedOrigin`、`keptInGlobal` 以便恢复）；后段失败会把目录移回原位置。回执对本地技能给出 `trashId` / `trashPath` / `trashDisplayPath`。每项独立回执，失败不改动其它项；不再向 `ignoredLocalSkills` 追加路径。
+
+### 回收站
+
+- `restoreTrashEntry` 校验回收站路径严格位于 `<data>/trash` 内、目录真实存在、工作区归属仍注册、原位置空闲且同归属没有同名技能；然后把目录移回原位置。若原位置在数据目录内且父目录缺失会先补建父目录；数据目录外父目录缺失时拒绝恢复。受管本地/工作区技能按记录中的 `managedKind` 重新写入 `localSkills` / `managedWorkspaceSkills`（沿用原技能 ID 与原受管 Home）；原位技能由后续扫描重新发现。恢复同时清除 `ignoredLocalSkills` 命中的原路径与原技能 ID 的回收站记录；不恢复原激活关系或链接，扫描后确认是否重新出现在技能库并在消息中说明。
+- `deleteTrashEntry` 与 `emptyTrash` 只在路径严格位于 `<data>/trash` 内时用 `removeManagedHome` 删除对应目录；单项删除不存在目录时仍清理记录。`emptyTrash` 保留删除失败的条目并在消息中列出原因。
+- `trash` 记录持久化在 `config.json`；`Snapshot.trash` 按 `removedAt` 倒序输出。
 
 ### 移除来源
 
@@ -225,7 +232,7 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 
 ## 8. 持久化与恢复
 
-`config.json`（`ConfigState.schemaVersion = 1`）包含：settings、workspaces、customAgents、sources、remoteSkills（名称、路径、commit、manifest 基线、状态、上游移除标记、调用策略等）、localSkills（全局本地技能记录，可带 `keptInGlobal` 标记已确认的旧版工作区纳管技能；纳入管理的全局原位技能带 `originPath` 与 `adoptedOrigin: 'global'`）、managedWorkspaceSkills（纳入管理的工作区技能记录：id、ownerScope、name、description、homePath、originPath、invocation）、activations、issues、lastRefreshAt。原位工作区技能不持久化，由项目目录实时扫描得出；受管工作区技能由 `managedWorkspaceSkills` 记录加载。旧配置中已废弃的单值范围字段会被 zod 剥离。
+`config.json`（`ConfigState.schemaVersion = 1`）包含：settings、workspaces、customAgents、sources、remoteSkills（名称、路径、commit、manifest 基线、状态、上游移除标记、调用策略等）、localSkills（全局本地技能记录，可带 `keptInGlobal` 标记已确认的旧版工作区纳管技能；纳入管理的全局原位技能带 `originPath` 与 `adoptedOrigin: 'global'`）、managedWorkspaceSkills（纳入管理的工作区技能记录：id、ownerScope、name、description、homePath、originPath、invocation）、activations、issues、trash（回收站条目：id、skillId、name、description、ownerScope、invocation、originalHomePath、trashPath、removedAt 与可选 managedKind/originPath/adoptedOrigin/keptInGlobal）、ignoredLocalSkills（旧配置遗留的忽略路径，启动时迁移后清空）、lastRefreshAt。原位工作区技能不持久化，由项目目录实时扫描得出；受管工作区技能由 `managedWorkspaceSkills` 记录加载。已废弃的单值范围字段会被 zod 剥离。
 
 - 使用 `write-file-atomic` 写入；zod 校验整个文档。损坏时把原文件备份为 `config.corrupt-<timestamp>.json`，以默认配置继续启动并生成 `config-recovered` 诊断，而不是阻塞启动。
 - 激活目标路径、来源与技能记录均保存绝对路径；Home 移动或目录链接被外部替换后，scan 会以真实状态修正并生成 issue。
@@ -245,13 +252,13 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 - `src/shared/contracts.ts` 同时是请求/响应与 `SkillshelfApi` 的单一来源；preload 逐方法映射到 `ipcRenderer.invoke`，不暴露 `ipcRenderer` 本身。
 - 每个 IPC handler 用 zod 校验入参，捕获 `AppError` 并映射为带中文 `message`、`code` 与可选 `details` 的 `IpcResult`；未知错误不泄漏堆栈/路径给渲染器。
 - `BrowserWindow`：`contextIsolation: true`、`sandbox: true`、`nodeIntegration: false`、`webSecurity: true`；CSP 写在 `src/renderer/index.html`；`setWindowOpenHandler` 仅允许打开 `https://github.com/`，其余拒绝；`will-navigate` 阻止导航离开当前页面。
-- 文件系统写入只发生在：`<data>`（配置、库、缓存）、适配器声明的可物化 Agent 根目录、经校验的本地发现目录读取。链接删除前校验目标确为受管投影/链接，不递归删除 Home，不跟随未知链接到外部。
+- 文件系统写入只发生在：`<data>`（配置、库、缓存、回收站）、适配器声明的可物化 Agent 根目录、经校验的本地发现目录读取、以及回收站恢复写回记录的原位置。链接删除前校验目标确为受管投影/链接，不递归删除 Home，不跟随未知链接到外部；回收站删除只允许 `<data>/trash` 内的目录。
 - 远端文件是**数据**：只解析 `SKILL.md` 与复制普通文件；拒绝符号链接/子模块/穿越路径；不执行脚本、不安装依赖、不运行任何技能命令。
 
 ## 11. Renderer 架构
 
 - **入口**：`src/renderer/src/main.tsx` → `App.tsx`。`App` 负责 bootstrap、订阅 `onSnapshot`、全局快捷键（`Ctrl/Cmd+K`、`/`、`Esc`）、主题乐观切换、toast 与撤销、响应式 Inspector、模态状态。`RuntimeContext` 只向组件暴露快照、视图状态与命令式回调。
-- **视图**：`Inventory`（搜索/筛选、顶部单选范围视图、全局与工作区统一按「来源 / 本地」分组、仅归属当前范围的技能可勾选或移除、分组级选择与批量操作栏、书签列、虚拟化）、`Inspector`（身份概览与状态摘要、按范围列分别操作的生效范围矩阵、按条件出现的「需要留意」卡片与直接入口、默认收起的「位置与来源」）、`Sources`（来源卡片、可展开的完整仓库目录 `SourceCatalogBrowser` 与补录、刷新、移除确认、来源预览入口）、`Settings`（外观、后台、本地发现、诊断、Agent 注册表、关于）。
+- **视图**：`Inventory`（搜索/筛选、顶部单选范围视图、全局与工作区统一按「来源 / 本地」分组、仅归属当前范围的技能可勾选或移除、分组级选择与批量操作栏、书签列、虚拟化）、`Inspector`（身份概览与状态摘要、按范围列分别操作的生效范围矩阵、按条件出现的「需要留意」卡片与直接入口、默认收起的「位置与来源」）、`Sources`（来源卡片、可展开的完整仓库目录 `SourceCatalogBrowser` 与补录、刷新、移除确认、来源预览入口）、`RecycleBin`（左侧导航独立视图：回收站卡片列出原位置、回收站目录、归属与移除时间，支持恢复、彻底删除与清空，破坏性操作走 `ConfirmDialog`）、`Settings`（外观、后台、本地发现、诊断、Agent 注册表、关于）。
 - **派生**：`lib/derive.ts` 输出书签/矩阵/attention/issue action 标签等；`lib/labels.ts` 是中文标签唯一来源；`lib/api.ts` 解包 `IpcResult` 并将错误映射为可操作提示；`lib/toast.ts` 聚合刷新结果。
 - **直接操作**：书签与矩阵格点击按状态调用 `setActivation`、`adoptSkill` 或打开对应确认框并返回新快照；不预判成功，toast 与状态都来自返回结果/快照；`on` 仅在经过回读且有效状态支持时显示；异常/阻塞点击打开检查器或说明，不假启用。
 - **无障碍**：所有 dialog 有 Title/Description；命令面板用 cmdk；焦点可见；`aria-pressed/current/expanded/selected`；键盘可完成搜索、命令、对话框与矩阵；`prefers-reduced-motion` 关闭过渡；标题与语义色并用（不单靠颜色）；主要文本对比度经检查 ≥ WCAG AA。
@@ -270,8 +277,8 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 ## 13. 测试与验证
 
 - **单元**：`tests/unit/github.test.ts`（引用解析、refs 最长匹配、校验）、`tests/unit/skills.test.ts`（frontmatter、限制、Manifest、路径安全）、`tests/unit/paths.test.ts`、`tests/unit/attention-actions.test.ts`（冲突处理动作）、`tests/unit/native-cell.test.ts`（任意原位技能在所属范围的原生矩阵格为 `convert-native`、继承全局格为 `move`、`agent-copy` 区分）与 `tests/unit/scope-shelf.test.ts`（范围书架只收该范围有激活记录或本体在该范围文件里的技能、跨范围摘要）。
-- **集成**：`tests/integration/local-activation.test.ts` 用临时 home/Agent 目录验证发现、adoption、启停、undo、继承/遮蔽、工作区/自定义 Agent、本地目录与移除；`tests/integration/workspace-skills.test.ts` 覆盖工作区归属、自带副本、原位纳入管理与托管迁移/撤销/占用回滚/移除保留；`tests/integration/multi-scope.test.ts` 覆盖多范围独立、同 Agent 冲突拒绝与 `replaceConflicts` 一步迁移及撤销、原位技能跨范围先纳入管理、批量冲突/跨范围跳过回执；`tests/integration/unified-scope.test.ts` 与 `source-catalog-batch.test.ts` 覆盖统一书架与来源目录/批量操作；`tests/integration/remote-refresh.test.ts` 用真实 `git` 的本地仓库夹具验证预览、安装、刷新、drift/conflict、缓存回退、无效更新、上游移除、拉取失败与移除保护。测试不得接触真实用户目录。
-- **E2E**：`tests/e2e/*.spec.ts` 通过 Playwright `_electron` 启动真实 Electron、隔离环境、真实链接与 Git 夹具：`smoke`（首屏/启停/撤销/检查器、行内移除、原位技能跨范围纳入）、`catalog-flow`（完整来源目录补录、按来源分组库存与批量启停/移除）、`scope-flow`（顶部范围视图、工作区启用全局技能后的书架呈现与确认纳入、继承书签迁移与撤销、矩阵按范围独立启停、`adopt-stop` 与原位跨范围 `adopt-enable` 及撤销、技能在全局与工作区分别启用时同时出现在两个书架）、`all-view`（未启用的技能只出现在「全部」页、行内无书签、在检查器矩阵里启用）。
+- **集成**：`tests/integration/local-activation.test.ts` 用临时 home/Agent 目录验证发现、adoption、启停、undo、继承/遮蔽、工作区/自定义 Agent、本地目录与移除；`tests/integration/workspace-skills.test.ts` 覆盖工作区归属、自带副本、原位纳入管理与托管迁移/撤销/占用回滚/移除保留；`tests/integration/multi-scope.test.ts` 覆盖多范围独立、同 Agent 冲突拒绝与 `replaceConflicts` 一步迁移及撤销、原位技能跨范围先纳入管理、批量冲突/跨范围跳过回执；`tests/integration/unified-scope.test.ts`、`source-catalog-batch.test.ts` 与 `recycle-bin.test.ts` 覆盖统一书架、来源目录/批量操作、本地技能进回收站、恢复原位置与受管记录、占用/工作区移除拒绝、彻底删除/清空及旧忽略项迁移；`tests/integration/remote-refresh.test.ts` 用真实 `git` 的本地仓库夹具验证预览、安装、刷新、drift/conflict、缓存回退、无效更新、上游移除、拉取失败与移除保护。测试不得接触真实用户目录。
+- **E2E**：`tests/e2e/*.spec.ts` 通过 Playwright `_electron` 启动真实 Electron、隔离环境、真实链接与 Git 夹具：`smoke`（首屏/启停/撤销/检查器、本地技能移除进回收站/恢复/彻底删除、原位技能跨范围纳入）、`catalog-flow`（完整来源目录补录、按来源分组库存与批量启停/移除）、`scope-flow`（顶部范围视图、工作区启用全局技能后的书架呈现与确认纳入、继承书签迁移与撤销、矩阵按范围独立启停、`adopt-stop` 与原位跨范围 `adopt-enable` 及撤销、技能在全局与工作区分别启用时同时出现在两个书架）、`all-view`（未启用的技能只出现在「全部」页、行内无书签、在检查器矩阵里启用）。
 - **打包冒烟**：`scripts/verify-packaged.mjs` 对 `release/win-unpacked/SkillShelf.exe` 或已安装的 `SkillShelf.exe` 运行隔离沙箱校验（`app.isPackaged`、首屏、真实链接、关闭到托盘）。
 - **性能**：`scripts/benchmark.mjs` 用 500 技能/5 Agent 沙箱测启动与搜索；不进入 `npm run verify`，手动运行 `npm run benchmark`。
 

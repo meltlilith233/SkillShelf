@@ -157,6 +157,30 @@ export interface SettingsRecord extends SettingsView {
   localDiscoveryDirs: string[];
 }
 
+/** A local skill directory moved off the shelf into the application recycle bin. */
+export interface TrashEntryRecord {
+  id: string;
+  skillId: string;
+  name: string;
+  description: string;
+  ownerScope: string;
+  invocation: {
+    modelInvocable: boolean | null;
+    userInvocable: boolean | null;
+    note: string;
+  };
+  /** Absolute location the directory is restored to. */
+  originalHomePath: string;
+  /** Absolute location inside `<data>/trash` that currently holds the directory. */
+  trashPath: string;
+  removedAt: string;
+  /** Present when the removed skill lived in the managed library and must be re-registered on restore. */
+  managedKind?: 'local' | 'workspace';
+  originPath?: string;
+  adoptedOrigin?: 'global';
+  keptInGlobal?: boolean;
+}
+
 export interface ConfigState {
   schemaVersion: 1;
   settings: SettingsRecord;
@@ -168,7 +192,8 @@ export interface ConfigState {
   managedWorkspaceSkills: ManagedWorkspaceSkillRecord[];
   activations: ActivationRecord[];
   issues: Issue[];
-  /** Local skill homes the user removed from the shelf; kept on disk and skipped by scans. */
+  trash: TrashEntryRecord[];
+  /** Paths skipped by local discovery; kept for configurations that predate the recycle bin. */
   ignoredLocalSkills: string[];
   lastRefreshAt?: string;
 }
@@ -193,6 +218,7 @@ export function defaultState(): ConfigState {
     managedWorkspaceSkills: [],
     activations: [],
     issues: [],
+    trash: [],
     ignoredLocalSkills: [],
   };
 }
@@ -397,6 +423,29 @@ const configStateSchema = z.object({
     }),
   ),
   issues: z.array(issueSchema),
+  trash: z
+    .array(
+      z.object({
+        id: z.string(),
+        skillId: z.string(),
+        name: z.string(),
+        description: z.string(),
+        ownerScope: z.string(),
+        invocation: z.object({
+          modelInvocable: z.boolean().nullable(),
+          userInvocable: z.boolean().nullable(),
+          note: z.string(),
+        }),
+        originalHomePath: z.string(),
+        trashPath: z.string(),
+        removedAt: z.string(),
+        managedKind: z.enum(['local', 'workspace']).optional(),
+        originPath: z.string().optional(),
+        adoptedOrigin: z.enum(['global']).optional(),
+        keptInGlobal: z.boolean().optional(),
+      }),
+    )
+    .default([]),
   ignoredLocalSkills: z.array(z.string()).default([]),
   lastRefreshAt: z.string().optional(),
 });

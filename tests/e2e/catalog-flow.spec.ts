@@ -150,7 +150,7 @@ test('complete source catalog: add one skill, install more from the source, and 
     })
     .toBe(0);
 
-  // Batch remove: remote copy is deleted, local directory stays on disk.
+  // Batch remove: the remote copy is deleted and the local directory moves into the recycle bin.
   await skillRow(page, 'beta').getByRole('checkbox', { name: '选择「beta」' }).click();
   await skillRow(page, 'local-one').getByRole('checkbox', { name: '选择「local-one」' }).click();
   await page.getByRole('button', { name: '批量移除…' }).click();
@@ -165,7 +165,10 @@ test('complete source catalog: add one skill, install more from the source, and 
     })
     .toBe(false);
   await expect(fs.lstat(path.join(env.data, 'library', 'acme--library', 'beta'))).rejects.toMatchObject({ code: 'ENOENT' });
-  await expect(fs.readFile(path.join(env.skillsDir, 'local-one', 'SKILL.md'), 'utf8')).resolves.toContain('local-one');
+  await expect(fs.lstat(path.join(env.skillsDir, 'local-one'))).rejects.toMatchObject({ code: 'ENOENT' });
+  const trash = (await readSnapshot(page)).trash;
+  expect(trash.map((entry) => entry.name)).toEqual(['local-one']);
+  await expect(fs.readFile(path.join(trash[0]!.trashPath, 'SKILL.md'), 'utf8')).resolves.toContain('local-one');
   await expect(skillRow(page, 'local-two')).toBeVisible();
   await expect(skillRow(page, 'gamma')).toHaveCount(0);
   await expect(page.locator('.tree-group').filter({ hasText: 'acme/library' })).toContainText('1 个技能');

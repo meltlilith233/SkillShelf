@@ -145,7 +145,7 @@ describe('batch activation and removal', () => {
     expect(await pathExists(path.join(box.home, '.claude', 'skills', 'alpha'))).toBe(false);
   });
 
-  it('removes managed copies in batch, protects local changes, and unregisters local skills without deleting files', async () => {
+  it('removes managed copies in batch, protects local changes, and moves local skills into the recycle bin', async () => {
     const preview = await box.service.previewSource({ reference: REF });
     const installed = await box.service.installSource({
       reference: REF,
@@ -175,11 +175,19 @@ describe('batch activation and removal', () => {
     expect(blocked.results.find((item) => item.skillId === beta.id)?.outcome).toBe('ok');
     expect(await pathExists(beta.homePath)).toBe(false);
     expect(await pathExists(alpha.homePath)).toBe(true);
-    // Local removal keeps the directory on disk and the next scan does not re-add it.
+    // Local removal moves the directory into the recycle bin; scans no longer rediscover it.
     const localResult = blocked.results.find((item) => item.skillId === local.id)!;
     expect(localResult.outcome).toBe('ok');
-    expect(localResult.preservedPath).toBeTruthy();
-    expect(await fs.readFile(path.join(localDir, 'SKILL.md'), 'utf8')).toContain('local-note');
+    expect(localResult.trashId).toBeTruthy();
+    expect(await pathExists(localDir)).toBe(false);
+    const trashEntry = blocked.snapshot.trash.find((entry) => entry.id === localResult.trashId)!;
+    expect(trashEntry).toMatchObject({
+      skillId: local.id,
+      name: 'local-note',
+      originalHomePath: local.homePath,
+      ownerScope: 'global',
+    });
+    expect(await fs.readFile(path.join(trashEntry.trashPath, 'SKILL.md'), 'utf8')).toContain('local-note');
     const rescanned = await box.service.scan();
     expect(rescanned.skills.some((skill) => skill.name === 'local-note')).toBe(false);
 
@@ -191,5 +199,7 @@ describe('batch activation and removal', () => {
     expect(await pathExists(alpha.homePath)).toBe(false);
     expect(await pathExists(path.join(box.home, '.claude', 'skills', 'gamma'))).toBe(false);
     expect(cleaned.snapshot.skills).toHaveLength(0);
+    // Remote removals never enter the recycle bin.
+    expect(cleaned.snapshot.trash.map((entry) => entry.name)).toEqual(['local-note']);
   });
 });

@@ -1,4 +1,4 @@
-import { FolderGit2, LibraryBig, RefreshCw, Settings } from 'lucide-react';
+import { FolderGit2, LibraryBig, RefreshCw, Settings, Trash2 } from 'lucide-react';
 import { formatExact, formatRefreshInterval, formatRelative } from '../lib/format';
 import { useRuntime, type View } from '../hooks/useRuntime';
 import { cn } from '../lib/cn';
@@ -13,6 +13,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { view: 'inventory', label: '技能库', icon: LibraryBig },
   { view: 'sources', label: '来源', icon: FolderGit2 },
+  { view: 'trash', label: '回收站', icon: Trash2 },
   { view: 'settings', label: '设置', icon: Settings },
 ];
 
@@ -53,6 +54,11 @@ export function Sidebar() {
                     {item.view === 'sources' && snapshot.sources.length > 0 ? (
                       <span className="nav-item__count" aria-label={`${snapshot.sources.length} 个远端来源`}>
                         {snapshot.sources.length}
+                      </span>
+                    ) : null}
+                    {item.view === 'trash' && snapshot.trash.length > 0 ? (
+                      <span className="nav-item__count" aria-label={`回收站 ${snapshot.trash.length} 项`}>
+                        {snapshot.trash.length}
                       </span>
                     ) : null}
                     {active ? <span className="nav-item__marker" aria-hidden="true" /> : null}

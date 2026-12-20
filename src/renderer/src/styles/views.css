@@ -928,3 +928,75 @@
     font-size: 21px;
   }
 }
+
+/* ============================ RECYCLE BIN =============================== */
+
+.trash-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.trash-card {
+  padding: 16px 18px 13px;
+  border: 1px solid var(--line);
+  border-radius: 13px;
+  background: var(--surface);
+  box-shadow: var(--shadow-soft);
+}
+
+.trash-card__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.trash-card__title-wrap {
+  min-width: 0;
+}
+
+.trash-card__title {
+  font-family: var(--font-serif);
+  font-size: 21px;
+  font-weight: 580;
+  line-height: 1.25;
+  letter-spacing: -0.006em;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.trash-card__desc {
+  margin-top: 5px;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--ink-2);
+}
+
+.trash-card__owner {
+  flex: none;
+}
+
+.trash-card__facts {
+  margin-top: 12px;
+}
+
+.trash-card__facts code {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  overflow-wrap: anywhere;
+}
+
+.trash-card__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--line-soft);
+}

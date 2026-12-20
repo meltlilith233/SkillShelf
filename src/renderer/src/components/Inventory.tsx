@@ -513,7 +513,7 @@ export function Inventory({ searchRef }: InventoryProps) {
       } else {
         toast.success(result.message, {
           description: result.results
-            .filter((item) => item.preservedPath)
+            .filter((item) => item.trashId)
             .slice(0, 1)
             .map((item) => item.message)
             .join('\n'),
@@ -1131,8 +1131,8 @@ export function Inventory({ searchRef }: InventoryProps) {
         onConfirm={() => void confirmSingleRemove()}
         description={
           <>
-            移除会撤掉已启用的链接并把技能从技能库拿掉，以后不再自动收录。远端技能会删除受管副本；
-            本地技能会保留文件（已纳入管理的会尽量放回原目录，否则留在库里并给出路径），不会删除你的文件。
+            移除会撤掉已启用的链接并把技能从技能库拿掉。远端技能会删除受管副本，之后可从来源重新收录；
+            本地技能会把磁盘目录移入左侧「回收站」，可在那里恢复到原位置或彻底删除。
           </>
         }
       />
@@ -1157,12 +1157,12 @@ export function Inventory({ searchRef }: InventoryProps) {
         description={
           isLibraryView ? (
             <>
-              远端技能会删除其受管副本与应用创建的链接，非应用创建的链接保留；本地技能只注销记录，
-              <strong>磁盘上的本地文件保留，不会删除</strong>。被占用或有本地改动未确认的项会跳过并逐项说明。
+              远端技能会删除其受管副本与应用创建的链接，非应用创建的链接保留，之后可从来源重新收录；本地技能会把磁盘目录移入左侧「回收站」，
+              <strong>原位置不再保留目录，可在回收站恢复或彻底删除</strong>。被占用或有本地改动未确认的项会跳过并逐项说明。
             </>
           ) : (
             <>
-              工作区技能会从书架隐藏，<strong>项目目录与其中的文件保留在原处</strong>，后续扫描不再自动纳入；本应用创建的启用链接会移除，被占用的项会跳过并逐项说明。
+              工作区技能会从书架隐藏并把磁盘目录移入左侧「回收站」，<strong>原位置不再保留目录，可在回收站恢复或彻底删除</strong>；本应用创建的启用链接会移除，被占用的项会跳过并逐项说明。
             </>
           )
         }

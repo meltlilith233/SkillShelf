@@ -368,9 +368,36 @@ export interface BatchRemoveItem {
   skillId: string;
   skillName: string;
   outcome: BatchItemOutcome;
-  /** Where preserved local files remain on disk, when applicable. */
-  preservedPath?: string;
+  /** Set for local skills whose directory was moved into the recycle bin. */
+  trashId?: string;
+  trashPath?: string;
+  trashDisplayPath?: string;
   message: string;
+}
+
+/** One local skill directory waiting in the recycle bin. */
+export interface TrashEntryView {
+  id: string;
+  skillId: string;
+  name: string;
+  description: string;
+  ownerScope: ScopeKey;
+  ownerScopeLabel: string;
+  /** Original location the directory is restored to. */
+  originalHomePath: string;
+  originalHomeDisplayPath: string;
+  /** Current location inside the application data trash folder. */
+  trashPath: string;
+  trashDisplayPath: string;
+  removedAt: string;
+}
+
+export interface RestoreTrashEntryRequest {
+  entryId: string;
+}
+
+export interface DeleteTrashEntryRequest {
+  entryId: string;
 }
 
 export interface BatchRemoveSkillsResult {
@@ -592,6 +619,7 @@ export interface Snapshot {
   sources: SourceView[];
   settings: SettingsView;
   localDirs: LocalDirView[];
+  trash: TrashEntryView[];
   issues: Issue[];
   diagnostics: ScanDiagnostic[];
   lastRefreshAt?: string;
@@ -706,6 +734,9 @@ export const IPC_CHANNELS = {
   installSourceSkills: 'skillshelf:install-source-skills',
   batchSetActivation: 'skillshelf:batch-set-activation',
   batchRemoveSkills: 'skillshelf:batch-remove-skills',
+  restoreTrashEntry: 'skillshelf:restore-trash-entry',
+  deleteTrashEntry: 'skillshelf:delete-trash-entry',
+  emptyTrash: 'skillshelf:empty-trash',
   setActivation: 'skillshelf:set-activation',
   convertNativeSkill: 'skillshelf:convert-native-skill',
   adoptSkill: 'skillshelf:adopt-skill',
@@ -741,6 +772,9 @@ export interface SkillshelfApi {
   adoptSkill(input: AdoptSkillRequest): Promise<IpcResult<AdoptSkillResult>>;
   batchSetActivation(input: BatchActivationRequest): Promise<IpcResult<BatchActivationResult>>;
   batchRemoveSkills(input: BatchRemoveSkillsRequest): Promise<IpcResult<BatchRemoveSkillsResult>>;
+  restoreTrashEntry(input: RestoreTrashEntryRequest): Promise<IpcResult<MutationResult>>;
+  deleteTrashEntry(input: DeleteTrashEntryRequest): Promise<IpcResult<MutationResult>>;
+  emptyTrash(): Promise<IpcResult<MutationResult>>;
   undo(input: UndoRequest): Promise<IpcResult<ActivationResult>>;
   resolveIssue(input: ResolveIssueRequest): Promise<IpcResult<MutationResult>>;
   addWorkspace(input: AddWorkspaceRequest): Promise<IpcResult<AddWorkspaceResult>>;

@@ -51,6 +51,8 @@ import type {
   RemoveWorkspaceRequest,
   RemoveWorkspaceResult,
   ResolveIssueRequest,
+  RestoreTrashEntryRequest,
+  DeleteTrashEntryRequest,
   ScanDiagnostic,
   SettingsView,
   SkillStatus,
@@ -61,6 +63,7 @@ import type {
   SourcePreview,
   SourcePreviewRequest,
   SourceView,
+  TrashEntryView,
   UpdateSettingsRequest,
   Workspace,
 } from '@shared/contracts';
@@ -107,6 +110,7 @@ import {
   isFilesystemRoot,
   isSameOrInside,
   isSkillName,
+  isStrictlyInside,
   localSkillId,
   normalizeProjectSubdir,
   pathKey,
@@ -140,6 +144,7 @@ import {
   type RemoteSkillRecord,
   type RemoteSourceRecord,
   type SourceCatalogRecord,
+  type TrashEntryRecord,
   type WorkspaceRecord,
 } from './store';
 import {
@@ -266,6 +271,7 @@ export class SkillshelfService {
   libraryDir: string;
   cacheDir: string;
   gitCacheDir: string;
+  trashDir: string;
   defaultLocalDir: string;
   readonly platform: NodeJS.Platform;
   private readonly git: GitClient;
@@ -292,6 +298,7 @@ export class SkillshelfService {
     this.libraryDir = path.join(this.dataDir, 'library');
     this.cacheDir = path.join(this.dataDir, 'cache');
     this.gitCacheDir = path.join(this.cacheDir, 'repos');
+    this.trashDir = path.join(this.dataDir, 'trash');
     this.defaultLocalDir = defaultLocalDiscoveryDir(this.homeDir);
     this.platform = options.platform ?? process.platform;
     this.git = options.git ?? new GitClient();
@@ -312,14 +319,17 @@ export class SkillshelfService {
       this.libraryDir = path.join(this.dataDir, 'library');
       this.cacheDir = path.join(this.dataDir, 'cache');
       this.gitCacheDir = path.join(this.cacheDir, 'repos');
+      this.trashDir = path.join(this.dataDir, 'trash');
       this.defaultLocalDir = defaultLocalDiscoveryDir(this.homeDir);
       await ensureDir(this.libraryDir);
       await ensureDir(this.cacheDir);
       await ensureDir(this.gitCacheDir);
+      await ensureDir(this.trashDir);
       const loaded = await loadConfig(this.dataDir);
       this.state = loaded.state;
       this.startupWarning = loaded.warning;
       if (loaded.warning) console.warn(`[SkillShelf] ${loaded.warning}`);
+      await this.migrateIgnoredLocalSkills();
       this.initialized = true;
       this.adapters = await buildAdapters(this.state, this.homeDir);
       await this.reconcileInternal();
@@ -511,6 +521,90 @@ export class SkillshelfService {
       return { kind: 'skill', definition };
     } catch (error) {
       return { kind: 'invalid', reason: errorMessage(error) };
+    }
+  }
+
+  private inferLegacyIgnoredOwner(
+    real: string,
+  ): { ownerScope: string; skillId: string; managedKind?: 'local' | 'workspace' } | null {
+    const localRoot = path.join(this.libraryDir, 'local');
+    if (isStrictlyInside(localRoot, real)) {
+      if (!samePath(path.dirname(real), localRoot)) return null;
+      return { ownerScope: SCOPE_GLOBAL, skillId: localSkillId(real), managedKind: 'local' };
+    }
+    const workspaceRoot = path.join(this.libraryDir, 'workspaces');
+    if (isStrictlyInside(workspaceRoot, real)) {
+      const rel = path.relative(workspaceRoot, real).split(path.sep);
+      if (rel.length !== 2 || !rel[0]) return null;
+      return { ownerScope: rel[0], skillId: workspaceSkillId(rel[0], real), managedKind: 'workspace' };
+    }
+    if (isSameOrInside(this.dataDir, real)) return null;
+    const workspace = this.state.workspaces.find((item) => isSameOrInside(item.path, real));
+    if (workspace) return { ownerScope: workspace.id, skillId: workspaceSkillId(workspace.id, real) };
+    return { ownerScope: SCOPE_GLOBAL, skillId: localSkillId(real) };
+  }
+
+  /**
+   * Move directories that an older configuration skipped through
+   * `ignoredLocalSkills` into the recycle bin so they become visible and
+   * recoverable there.
+   */
+  private async migrateIgnoredLocalSkills(): Promise<void> {
+    const pending = this.state.ignoredLocalSkills;
+    if (pending.length === 0) return;
+    const remaining: string[] = [];
+    for (const raw of pending) {
+      const real = await fs.realpath(raw).catch(() => null);
+      if (!real) continue;
+      const stat = await fs.lstat(real).catch(() => null);
+      if (!stat || !stat.isDirectory() || stat.isSymbolicLink()) {
+        remaining.push(raw);
+        continue;
+      }
+      const owner = this.inferLegacyIgnoredOwner(real);
+      if (!owner) {
+        remaining.push(raw);
+        continue;
+      }
+      const inspection = await this.inspectPlainDirectory(real);
+      if (inspection.kind !== 'skill' || !inspection.definition) {
+        remaining.push(raw);
+        continue;
+      }
+      const definition = inspection.definition;
+      const entryId = randomId('trash', 8);
+      const trashPath = path.join(
+        this.trashDir,
+        `${entryId}--${readableSegment(definition.name, 'skill')}`,
+      );
+      try {
+        await ensureDir(this.trashDir);
+        await relocateSkillHome({ sourceDir: real, targetDir: trashPath, libraryDir: this.libraryDir });
+      } catch {
+        remaining.push(raw);
+        continue;
+      }
+      this.state.trash.push({
+        id: entryId,
+        skillId: owner.skillId,
+        name: definition.name,
+        description: definition.description,
+        ownerScope: owner.ownerScope,
+        invocation: {
+          modelInvocable: definition.invocation.modelInvocable,
+          userInvocable: definition.invocation.userInvocable,
+          note: definition.invocation.note,
+        },
+        originalHomePath: real,
+        trashPath,
+        removedAt: isoNow(this.now),
+        ...(owner.managedKind ? { managedKind: owner.managedKind } : {}),
+      });
+      this.pendingStateDirty = true;
+    }
+    if (remaining.length !== pending.length) {
+      this.state.ignoredLocalSkills = remaining;
+      this.pendingStateDirty = true;
     }
   }
 
@@ -1271,6 +1365,13 @@ export class SkillshelfService {
     const dirty = { value: this.pendingStateDirty };
     this.pendingStateDirty = false;
     const diagnostics: ScanDiagnostic[] = [];
+    for (const entry of [...this.state.trash]) {
+      const stat = await fs.stat(entry.trashPath).catch(() => null);
+      if (!stat || !stat.isDirectory()) {
+        this.state.trash = this.state.trash.filter((item) => item.id !== entry.id);
+        dirty.value = true;
+      }
+    }
     await this.recoverWorkspaceAdoptedSkills(dirty, diagnostics, nowIso);
     if (this.startupWarning) {
       this.addDiagnostic(diagnostics, {
@@ -2101,6 +2202,25 @@ export class SkillshelfService {
       return dateSortDesc(a.resolvedAt ?? a.updatedAt, b.resolvedAt ?? b.updatedAt);
     });
     const localDirs = await this.localDirViews();
+    const trash: TrashEntryView[] = this.state.trash
+      .map((entry) => {
+        const workspace = this.state.workspaces.find((item) => item.id === entry.ownerScope);
+        return {
+          id: entry.id,
+          skillId: entry.skillId,
+          name: entry.name,
+          description: entry.description,
+          ownerScope: entry.ownerScope,
+          ownerScopeLabel:
+            entry.ownerScope === SCOPE_GLOBAL ? '全局' : (workspace?.name ?? '已移除的工作区'),
+          originalHomePath: entry.originalHomePath,
+          originalHomeDisplayPath: this.display(entry.originalHomePath),
+          trashPath: entry.trashPath,
+          trashDisplayPath: this.display(entry.trashPath),
+          removedAt: entry.removedAt,
+        };
+      })
+      .sort((a, b) => dateSortDesc(a.removedAt, b.removedAt) || a.name.localeCompare(b.name));
     const settings: SettingsView = {
       refreshIntervalMinutes: this.state.settings.refreshIntervalMinutes,
       closeToTray: this.state.settings.closeToTray,
@@ -2118,6 +2238,7 @@ export class SkillshelfService {
       sources: sourceViews,
       settings,
       localDirs,
+      trash,
       issues: sortedIssues,
       diagnostics: [...diagnostics].sort((a, b) => a.path.localeCompare(b.path)),
       ...(this.state.lastRefreshAt ? { lastRefreshAt: this.state.lastRefreshAt } : {}),
@@ -4651,43 +4772,63 @@ export class SkillshelfService {
         const managedRecord = this.state.localSkills.find((item) => item.id === skill.id);
         const legacyRecord = this.state.managedWorkspaceSkills.find((item) => item.id === skill.id);
         const record = managedRecord ?? legacyRecord;
+        const homeReal = await fs.realpath(skill.homePath).catch(() => null);
+        if (!homeReal) {
+          push({ outcome: 'failed', message: '技能本体目录不存在，无法移入回收站。' });
+          continue;
+        }
+        const entryId = randomId('trash', 8);
+        const trashPath = path.join(this.trashDir, `${entryId}--${readableSegment(skill.name, 'skill')}`);
         try {
-          await this.removeActivationRecords((recordItem) => recordItem.skillId === skill.id, {
-            removeExistingLinks: false,
-          });
+          await ensureDir(this.trashDir);
+          await relocateSkillHome({ sourceDir: homeReal, targetDir: trashPath, libraryDir: this.libraryDir });
         } catch (error) {
           push({ outcome: 'failed', message: `移除失败：${errorMessage(error)}` });
           continue;
         }
-        let preserved = await fs.realpath(skill.homePath).catch(() => path.resolve(skill.homePath));
-        const originPath = record?.originPath;
-        if (record && originPath && !(await pathExists(originPath))) {
-          try {
-            await ensureDir(path.dirname(originPath));
-            await relocateSkillHome({ sourceDir: preserved, targetDir: originPath, libraryDir: this.libraryDir });
-            preserved = await fs.realpath(originPath).catch(() => originPath);
-          } catch {
-            // Put-back failed; keep the files in the managed library and report that path.
-          }
+        try {
+          await this.removeActivationRecords((recordItem) => recordItem.skillId === skill.id, {
+            removeExistingLinks: false,
+          });
+          const managedKind = managedRecord ? ('local' as const) : legacyRecord ? ('workspace' as const) : undefined;
+          const entry: TrashEntryRecord = {
+            id: entryId,
+            skillId: skill.id,
+            name: skill.name,
+            description: skill.description,
+            ownerScope: skill.ownerScope,
+            invocation: {
+              modelInvocable: skill.invocation.modelInvocable,
+              userInvocable: skill.invocation.userInvocable,
+              note: skill.invocation.note,
+            },
+            originalHomePath: homeReal,
+            trashPath,
+            removedAt: nowIso,
+            ...(managedKind ? { managedKind } : {}),
+            ...(record?.originPath ? { originPath: record.originPath } : {}),
+            ...(managedRecord?.adoptedOrigin ? { adoptedOrigin: managedRecord.adoptedOrigin } : {}),
+            ...(managedRecord?.keptInGlobal ? { keptInGlobal: true } : {}),
+          };
+          this.state.trash.push(entry);
+          this.state.localSkills = this.state.localSkills.filter((item) => item.id !== skill.id);
+          this.state.managedWorkspaceSkills = this.state.managedWorkspaceSkills.filter((item) => item.id !== skill.id);
+          this.resolveSkillIssues(skill.id, nowIso);
+          this.pendingStateDirty = true;
+          const shownTrash = this.display(trashPath);
+          push({
+            outcome: 'ok',
+            trashId: entry.id,
+            trashPath,
+            trashDisplayPath: shownTrash,
+            message: `已移除「${skill.name}」；目录已移入回收站（${shownTrash}），可在左侧「回收站」恢复或彻底删除。`,
+          });
+        } catch (error) {
+          await relocateSkillHome({ sourceDir: trashPath, targetDir: homeReal, libraryDir: this.libraryDir }).catch(
+            () => undefined,
+          );
+          push({ outcome: 'failed', message: `移除失败：${errorMessage(error)}` });
         }
-        if (!this.state.ignoredLocalSkills.some((item) => samePath(item, preserved))) {
-          this.state.ignoredLocalSkills.push(preserved);
-        }
-        this.state.localSkills = this.state.localSkills.filter((item) => item.id !== skill.id);
-        this.state.managedWorkspaceSkills = this.state.managedWorkspaceSkills.filter((item) => item.id !== skill.id);
-        this.resolveSkillIssues(skill.id, nowIso);
-        this.pendingStateDirty = true;
-        const shown = this.display(preserved);
-        const restored = Boolean(originPath && samePath(preserved, originPath));
-        push({
-          outcome: 'ok',
-          preservedPath: shown,
-          message: record
-            ? restored
-              ? `已从书架移除「${skill.name}」；本体已放回 ${shown}，以后不再自动收录。`
-              : `已从书架移除「${skill.name}」；本体保留在 ${shown}，以后不再自动收录。`
-            : `已从书架移除「${skill.name}」；原目录保留在 ${shown}，以后不再自动收录。`,
-        });
       }
       const snapshot = await this.reconcileInternal();
       const summary = this.summarizeBatch(results);
@@ -4696,6 +4837,173 @@ export class SkillshelfService {
         results,
         summary,
         message: `批量移除完成：成功 ${summary.ok} 项，跳过 ${summary.skipped} 项，失败 ${summary.failed} 项。`,
+      };
+    });
+  }
+
+  async restoreTrashEntry(input: RestoreTrashEntryRequest): Promise<MutationResult> {
+    this.assertInitialized();
+    if (!input || typeof input.entryId !== 'string' || input.entryId.trim().length === 0) {
+      throw new AppError('VALIDATION', '恢复回收站项目参数不合法。');
+    }
+    return this.enqueue(async () => {
+      const snapshotBefore = this.snapshot;
+      if (!snapshotBefore) throw new AppError('INTERNAL', '技能服务尚未就绪。');
+      const entry = this.state.trash.find((item) => item.id === input.entryId);
+      if (!entry) throw new AppError('NOT_FOUND', '回收站里找不到这一项，可能已被恢复或彻底删除。');
+      if (!isStrictlyInside(this.trashDir, entry.trashPath)) {
+        throw new AppError('FS_ERROR', '回收站项目路径不合法，无法恢复。');
+      }
+      const sourceReal = await fs.realpath(entry.trashPath).catch(() => null);
+      const sourceStat = sourceReal ? await fs.lstat(sourceReal).catch(() => null) : null;
+      if (!sourceReal || !sourceStat || !sourceStat.isDirectory() || sourceStat.isSymbolicLink()) {
+        throw new AppError('NOT_FOUND', '回收站里的技能目录已不存在，只能彻底删除这项记录。');
+      }
+      if (entry.ownerScope !== SCOPE_GLOBAL && !this.state.workspaces.some((item) => item.id === entry.ownerScope)) {
+        throw new AppError('CONFLICT', '这项技能所属的工作区已移除，无法恢复到技能库；可以彻底删除。');
+      }
+      const existingTarget = await fs.lstat(entry.originalHomePath).catch(() => null);
+      if (existingTarget) {
+        throw new AppError(
+          'CONFLICT',
+          `原位置 ${this.display(entry.originalHomePath)} 已被占用，请先移走其中的内容后再恢复。`,
+        );
+      }
+      const conflict = snapshotBefore.skills.find(
+        (item) =>
+          item.name === entry.name &&
+          item.ownerScope === entry.ownerScope &&
+          !samePath(item.homePath, entry.originalHomePath),
+      );
+      if (conflict) {
+        throw new AppError('CONFLICT', `技能库中已有同名技能「${entry.name}」，请先重命名或移除它后再恢复。`);
+      }
+      const parent = path.dirname(entry.originalHomePath);
+      const parentStat = await fs.stat(parent).catch(() => null);
+      if (!parentStat || !parentStat.isDirectory()) {
+        if (isSameOrInside(this.dataDir, entry.originalHomePath)) await ensureDir(parent);
+        else throw new AppError('CONFLICT', `原目录 ${this.display(parent)} 已不存在，无法恢复；可以彻底删除。`);
+      }
+      try {
+        await relocateSkillHome({
+          sourceDir: sourceReal,
+          targetDir: entry.originalHomePath,
+          libraryDir: this.libraryDir,
+        });
+      } catch (error) {
+        throw new AppError('FS_ERROR', `恢复未完成：${errorMessage(error)}`);
+      }
+      const restoredReal = await fs.realpath(entry.originalHomePath).catch(() => entry.originalHomePath);
+      const nowIso = isoNow(this.now);
+      if (entry.managedKind === 'local') {
+        this.state.localSkills = this.state.localSkills.filter((item) => item.id !== entry.skillId);
+        this.state.localSkills.push({
+          id: entry.skillId,
+          name: entry.name,
+          description: entry.description,
+          homePath: restoredReal,
+          invocation: entry.invocation,
+          ...(entry.adoptedOrigin ? { adoptedOrigin: entry.adoptedOrigin } : {}),
+          ...(entry.originPath ? { originPath: entry.originPath } : {}),
+          ...(entry.keptInGlobal ? { keptInGlobal: true } : {}),
+          createdAt: entry.removedAt,
+          updatedAt: nowIso,
+        });
+      } else if (entry.managedKind === 'workspace') {
+        this.state.managedWorkspaceSkills = this.state.managedWorkspaceSkills.filter(
+          (item) => item.id !== entry.skillId,
+        );
+        this.state.managedWorkspaceSkills.push({
+          id: entry.skillId,
+          ownerScope: entry.ownerScope,
+          name: entry.name,
+          description: entry.description,
+          homePath: restoredReal,
+          ...(entry.originPath ? { originPath: entry.originPath } : {}),
+          invocation: entry.invocation,
+          createdAt: entry.removedAt,
+          updatedAt: nowIso,
+        });
+      }
+      this.state.ignoredLocalSkills = this.state.ignoredLocalSkills.filter(
+        (item) => !samePath(item, entry.originalHomePath) && !samePath(item, restoredReal),
+      );
+      this.state.trash = this.state.trash.filter((item) => item.id !== entry.id);
+      this.pendingStateDirty = true;
+      const snapshot = await this.reconcileInternal();
+      const found = snapshot.skills.find(
+        (item) =>
+          item.id === entry.skillId || (item.name === entry.name && samePath(item.homePath, restoredReal)),
+      );
+      const shown = this.display(restoredReal);
+      const message = found
+        ? `已把「${entry.name}」恢复到 ${shown}，重新纳入技能库；之前的启用关系不会自动恢复。`
+        : `已把「${entry.name}」的目录恢复到 ${shown}，但当前扫描没有在技能库中发现它；请检查后再重新扫描。`;
+      return { snapshot, message };
+    });
+  }
+
+  async deleteTrashEntry(input: DeleteTrashEntryRequest): Promise<MutationResult> {
+    this.assertInitialized();
+    if (!input || typeof input.entryId !== 'string' || input.entryId.trim().length === 0) {
+      throw new AppError('VALIDATION', '删除回收站项目参数不合法。');
+    }
+    return this.enqueue(async () => {
+      const entry = this.state.trash.find((item) => item.id === input.entryId);
+      if (!entry) throw new AppError('NOT_FOUND', '回收站里找不到这一项，可能已被恢复或彻底删除。');
+      if (!isStrictlyInside(this.trashDir, entry.trashPath)) {
+        throw new AppError('FS_ERROR', '回收站项目路径不合法，拒绝删除。');
+      }
+      const exists = await fs
+        .stat(entry.trashPath)
+        .then((stat) => stat.isDirectory())
+        .catch(() => false);
+      if (exists) await removeManagedHome(this.trashDir, entry.trashPath);
+      this.state.trash = this.state.trash.filter((item) => item.id !== entry.id);
+      this.pendingStateDirty = true;
+      const snapshot = await this.reconcileInternal();
+      return { snapshot, message: `已彻底删除「${entry.name}」的回收站目录，无法恢复。` };
+    });
+  }
+
+  async emptyTrash(): Promise<MutationResult> {
+    this.assertInitialized();
+    return this.enqueue(async () => {
+      const entries = [...this.state.trash];
+      if (entries.length === 0) {
+        const snapshot = this.snapshot ?? (await this.reconcileInternal());
+        return { snapshot, message: '回收站已经是空的。' };
+      }
+      const removedIds = new Set<string>();
+      const failedIds = new Set<string>();
+      const failures: string[] = [];
+      for (const entry of entries) {
+        if (!isStrictlyInside(this.trashDir, entry.trashPath)) {
+          failedIds.add(entry.id);
+          failures.push(`${entry.name}：路径不合法`);
+          continue;
+        }
+        try {
+          const exists = await fs
+            .stat(entry.trashPath)
+            .then((stat) => stat.isDirectory())
+            .catch(() => false);
+          if (exists) await removeManagedHome(this.trashDir, entry.trashPath);
+          removedIds.add(entry.id);
+        } catch (error) {
+          failedIds.add(entry.id);
+          failures.push(`${entry.name}：${errorMessage(error)}`);
+        }
+      }
+      this.state.trash = this.state.trash.filter((item) => !removedIds.has(item.id));
+      this.pendingStateDirty = true;
+      const snapshot = await this.reconcileInternal();
+      return {
+        snapshot,
+        message:
+          failedIds.size === 0
+            ? `已清空回收站，彻底删除 ${removedIds.size} 项。`
+            : `已彻底删除 ${removedIds.size} 项；${failedIds.size} 项未能删除：${failures.join('；')}`,
       };
     });
   }
