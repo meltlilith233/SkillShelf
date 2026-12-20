@@ -695,7 +695,7 @@
   border: 1px solid var(--line-soft);
   border-radius: 11px;
   background: var(--surface);
-  transition: border-color 0.16s var(--ease);
+  transition: border-color var(--dur-fast) var(--ease);
 }
 
 .agent-row.is-open {
@@ -787,7 +787,7 @@
 .agent-row__chevron {
   flex: none;
   color: var(--ink-3);
-  transition: transform 0.16s var(--ease);
+  transition: transform var(--dur-fast) var(--ease);
 }
 
 .agent-row.is-open .agent-row__chevron {

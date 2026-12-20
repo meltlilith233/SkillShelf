@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 
 function exact(value: string): RegExp {
   return new RegExp(`^${value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`);
@@ -7,6 +7,12 @@ function exact(value: string): RegExp {
 export function skillRow(page: Page, name: string) {
   return page.locator('.skill-row').filter({
     has: page.locator('.skill-row__name', { hasText: exact(name) }),
+  });
+}
+
+export function agentRow(page: Page, scope: Locator, name: string) {
+  return scope.locator('.agent-row').filter({
+    has: page.locator('.agent-row__name', { hasText: exact(name) }),
   });
 }
 

@@ -1,7 +1,7 @@
 import path from 'node:path';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test } from '@playwright/test';
 import { createE2EEnvironment, launchApp, waitForInventory, type E2ESession } from './helpers/app';
-import { openNav } from './helpers/ui';
+import { agentRow, openNav } from './helpers/ui';
 
 let session: E2ESession | null = null;
 
@@ -9,12 +9,6 @@ test.afterEach(async () => {
   await session?.close();
   session = null;
 });
-
-function agentRow(page: Page, scope: Locator, name: string): Locator {
-  return scope.locator('.agent-row').filter({
-    has: page.locator('.agent-row__name', { hasText: new RegExp(`^${name}$`) }),
-  });
-}
 
 test('agent registry starts as compact rows and expands details on demand', async () => {
   const env = await createE2EEnvironment();
@@ -35,6 +29,7 @@ test('agent registry starts as compact rows and expands details on demand', asyn
   }
   await expect(section.locator('.agent-row__details')).toHaveCount(0);
   await expect(section.getByText('物化方式')).toHaveCount(0);
+  await expect(section.locator('.agent-footnote')).toContainText(/目录联接|符号链接/);
   await expect(section.locator('.agent-footnote')).toContainText('唯一本体');
 
   const dsh = agentRow(page, section, 'DSH');

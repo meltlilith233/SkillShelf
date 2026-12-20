@@ -103,11 +103,13 @@ function AgentRow({ agent, expanded, onToggle, onRemove }: AgentRowProps) {
           type="button"
           className="agent-row__toggle"
           aria-expanded={expanded}
-          aria-controls={panelId}
+          aria-controls={expanded ? panelId : undefined}
           onClick={onToggle}
         >
           <AgentGlyph agent={agent} size={28} />
-          <span className="agent-row__name">{agent.name}</span>
+          <span className="agent-row__name" title={agent.name}>
+            {agent.name}
+          </span>
           {!isCustom ? (
             <span
               className={cn('agent-state', agent.detected ? 'agent-state--on' : 'agent-state--off')}
@@ -143,45 +145,51 @@ function AgentRow({ agent, expanded, onToggle, onRemove }: AgentRowProps) {
           <p className="agent-row__verify">
             {VERIFICATION_LABELS[agent.verification]}：{verificationHint}。
           </p>
-          {isCustom ? (
-            <dl className="agent-facts">
-              <div className="agent-facts__wide">
-                <dt>全局目录</dt>
-                <dd>
-                  <code>{agent.custom?.globalDir ?? '—'}</code>
-                </dd>
-              </div>
-              <div className="agent-facts__wide">
-                <dt>项目目录</dt>
-                <dd>
-                  <code>&lt;工作区&gt;/{agent.custom?.projectSubdir ?? '—'}</code>
-                </dd>
-              </div>
-              <div className="agent-facts__wide">
-                <dt>生效时机</dt>
-                <dd>{agent.effectiveWhen?.trim() || '由 Agent 决定'}</dd>
-              </div>
-            </dl>
-          ) : (
-            <dl className="agent-facts">
-              <div className="agent-facts__wide">
-                <dt>生效时机</dt>
-                <dd>{agent.effectiveWhen?.trim() || '由 Agent 决定'}</dd>
-              </div>
-              <div className="agent-facts__wide">
-                <dt>全局根目录</dt>
-                <dd>
-                  <RootTemplates roots={agent.globalRoots} />
-                </dd>
-              </div>
-              <div className="agent-facts__wide">
-                <dt>项目根目录</dt>
-                <dd>
-                  <RootTemplates roots={agent.projectRoots} />
-                </dd>
-              </div>
-            </dl>
-          )}
+          <dl className="agent-facts">
+            {isCustom ? (
+              <>
+                <div className="agent-facts__wide">
+                  <dt>全局目录</dt>
+                  <dd>
+                    {agent.custom?.globalDir ? (
+                      <code>{agent.custom.globalDir}</code>
+                    ) : (
+                      <span className="muted-text">未声明</span>
+                    )}
+                  </dd>
+                </div>
+                <div className="agent-facts__wide">
+                  <dt>项目目录</dt>
+                  <dd>
+                    {agent.custom?.projectSubdir ? (
+                      <code>&lt;工作区&gt;/{agent.custom.projectSubdir}</code>
+                    ) : (
+                      <span className="muted-text">未声明</span>
+                    )}
+                  </dd>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="agent-facts__wide">
+                  <dt>全局根目录</dt>
+                  <dd>
+                    <RootTemplates roots={agent.globalRoots} />
+                  </dd>
+                </div>
+                <div className="agent-facts__wide">
+                  <dt>项目根目录</dt>
+                  <dd>
+                    <RootTemplates roots={agent.projectRoots} />
+                  </dd>
+                </div>
+              </>
+            )}
+            <div className="agent-facts__wide">
+              <dt>生效时机</dt>
+              <dd>{agent.effectiveWhen?.trim() || '由 Agent 决定'}</dd>
+            </div>
+          </dl>
           {!isCustom && !agent.detected ? (
             <p className="agent-row__note">
               没有在本机探测到这个 Agent 的目录，暂不可启用。初始化对应 Agent 后重新扫描，它就会出现。
@@ -362,6 +370,12 @@ export function Settings() {
     try {
       const result = await api.removeCustomAgent({ agentId: removeAgentTarget.id });
       adopt(result.snapshot);
+      setExpandedAgents((current) => {
+        if (!current.has(removeAgentTarget.id)) return current;
+        const next = new Set(current);
+        next.delete(removeAgentTarget.id);
+        return next;
+      });
       const left = result.leftExistingLinks.length;
       toast.success(result.message || `已移除自定义 Agent「${removeAgentTarget.name}」`, {
         description: left > 0 ? `${left} 个既有链接保持原样，未被触碰。` : '相关投影与激活记录已清理。',
