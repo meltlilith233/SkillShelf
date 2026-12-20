@@ -4961,11 +4961,18 @@ export class SkillshelfService {
       if (!isStrictlyInside(this.trashDir, entry.trashPath)) {
         throw new AppError('FS_ERROR', '回收站项目路径不合法，拒绝删除。');
       }
-      const exists = await fs
-        .lstat(entry.trashPath)
-        .then((stat) => stat.isDirectory())
-        .catch(() => false);
-      if (exists) await removeManagedHome(this.trashDir, entry.trashPath);
+      const stat = await fs.lstat(entry.trashPath).catch(() => null);
+      if (stat && !stat.isDirectory()) {
+        throw new AppError('FS_ERROR', '回收站项目路径不合法，拒绝删除。');
+      }
+      if (stat) {
+        const trashRootReal = await fs.realpath(this.trashDir).catch(() => path.resolve(this.trashDir));
+        const entryReal = await fs.realpath(entry.trashPath).catch(() => null);
+        if (!entryReal || !isStrictlyInside(trashRootReal, entryReal)) {
+          throw new AppError('FS_ERROR', '回收站项目路径不合法，拒绝删除。');
+        }
+        await removeManagedHome(this.trashDir, entry.trashPath);
+      }
       this.state.trash = this.state.trash.filter((item) => item.id !== entry.id);
       this.pendingStateDirty = true;
       const snapshot = await this.reconcileInternal();
@@ -4991,11 +4998,18 @@ export class SkillshelfService {
           continue;
         }
         try {
-          const exists = await fs
-            .lstat(entry.trashPath)
-            .then((stat) => stat.isDirectory())
-            .catch(() => false);
-          if (exists) await removeManagedHome(this.trashDir, entry.trashPath);
+          const stat = await fs.lstat(entry.trashPath).catch(() => null);
+          if (stat && !stat.isDirectory()) {
+            throw new AppError('FS_ERROR', '路径不合法');
+          }
+          if (stat) {
+            const trashRootReal = await fs.realpath(this.trashDir).catch(() => path.resolve(this.trashDir));
+            const entryReal = await fs.realpath(entry.trashPath).catch(() => null);
+            if (!entryReal || !isStrictlyInside(trashRootReal, entryReal)) {
+              throw new AppError('FS_ERROR', '路径不合法');
+            }
+            await removeManagedHome(this.trashDir, entry.trashPath);
+          }
           removedIds.add(entry.id);
         } catch (error) {
           failedIds.add(entry.id);

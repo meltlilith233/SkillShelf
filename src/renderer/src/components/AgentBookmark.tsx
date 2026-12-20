@@ -12,6 +12,8 @@ interface AgentBookmarkProps {
   scopeName: string;
   state: BookmarkState;
   pending: boolean;
+  /** Clicking opens the adopt-stop confirmation instead of the inspector. */
+  nativeOpensAdopt: boolean;
   onActivate: () => void;
 }
 
@@ -20,7 +22,15 @@ interface AgentBookmarkProps {
  * relation + effective state: on (ink green), partial (amber), inherited
  * ("全局" tag), anomaly (amber warning), native-visible, or off (dashed).
  */
-export function AgentBookmark({ agent, skillName, scopeName, state, pending, onActivate }: AgentBookmarkProps) {
+export function AgentBookmark({
+  agent,
+  skillName,
+  scopeName,
+  state,
+  pending,
+  nativeOpensAdopt,
+  onActivate,
+}: AgentBookmarkProps) {
   const short = agentShortName(agent);
   const toggleable = state.kind === 'on' || state.kind === 'off';
   const warning = state.kind === 'anomaly' || state.kind === 'blocked' || Boolean(state.warning);
@@ -65,6 +75,9 @@ export function AgentBookmark({ agent, skillName, scopeName, state, pending, onA
       if (state.effective?.via === 'agent-copy') {
         actionLabel = `${short} 自带同名技能，可直接使用。打开详情查看`;
         tooltip = `${short}：项目里已有同名技能，${short} 会直接读取它${path ? `（${path}）` : ''}，无需启用。点击打开详情查看说明。`;
+      } else if (nativeOpensAdopt) {
+        actionLabel = '原位可见，点击停用并纳入管理';
+        tooltip = `${short}：在 Agent 目录中原本就可见，尚无 SkillShelf 激活记录。点击会先确认，把本体纳入受管库并停用 ${short} 对此技能的原位可见。`;
       } else {
         actionLabel = '原位可见，尚无激活记录。打开详情查看';
         tooltip = `${short}：在 Agent 目录中原已可见，尚无 SkillShelf 激活记录。点击打开详情查看。`;

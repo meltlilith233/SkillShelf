@@ -36,7 +36,7 @@ test('first run shows one inventory and enables one Agent in one click, with und
 
   const bookmark = row.getByRole('button', { name: /Claude · quiet-notes：未启用。点击在「全局」启用/ });
   await expect(bookmark).toBeVisible();
-  await expect(row.getByRole('button', { name: /DSH · quiet-notes：原位可见，尚无激活记录/ })).toBeVisible();
+  await expect(row.getByRole('button', { name: /DSH · quiet-notes：原位可见，点击停用并纳入管理/ })).toBeVisible();
   await bookmark.click();
   await expect(row.getByRole('button', { name: /Claude · quiet-notes：已启用并验证生效。点击停用/ })).toBeVisible();
   const toast = page.locator('[data-sonner-toast]').filter({ hasText: '已为 Claude Code 在全局启用「quiet-notes」' });
@@ -125,7 +125,7 @@ test('enables an in-place workspace skill in global scope by adopting it into th
   const row = skillRow(page, 'film-review');
   await expect(row).toContainText('原位');
   // Claude reads the project skill natively; other Agents see it as disabled.
-  await expect(row.getByRole('button', { name: /Claude · film-review：原位可见，尚无激活记录/ })).toBeVisible();
+  await expect(row.getByRole('button', { name: /Claude · film-review：原位可见，点击停用并纳入管理/ })).toBeVisible();
   await expect(row.getByRole('button', { name: /Codex · film-review：未启用。点击在「Film」启用/ })).toBeVisible();
 
   // Open details: the matrix lists one column per scope; the global Claude cell asks to adopt first.

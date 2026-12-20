@@ -188,6 +188,7 @@ export function SkillRow({
                     scopeName={scopeName}
                     state={state}
                     pending={pending}
+                    nativeOpensAdopt={skill.placement === 'in-place' && scopeKey === skill.ownerScope}
                     onActivate={() => onAgentClick?.(agent, state)}
                   />
                 );

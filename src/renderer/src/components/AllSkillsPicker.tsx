@@ -112,6 +112,7 @@ export function AllSkillsPicker({ open, onOpenChange, scopeKey, scopeName }: All
                         scopeName={scopeName}
                         state={state}
                         pending={pendingActivations.has(key) || pendingActivations.has(`adopt:${skill.id}`)}
+                        nativeOpensAdopt={skill.placement === 'in-place' && scopeKey === skill.ownerScope}
                         onActivate={() => toggleBookmarkActivation(skill, agent, scopeKey)}
                       />
                     );

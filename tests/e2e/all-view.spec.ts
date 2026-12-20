@@ -26,7 +26,7 @@ test('keeps a disabled skill in 全部 only, and enables it from the detail matr
 
   // Adopt the native skill and stop its native visibility: nothing is enabled anywhere now.
   const row = skillRow(page, 'quiet-notes');
-  await row.getByRole('button', { name: /DSH · quiet-notes：原位可见，尚无激活记录/ }).click();
+  await row.getByRole('button', { name: /DSH · quiet-notes：原位可见，点击停用并纳入管理/ }).click();
   const stopConfirm = page.getByRole('alertdialog', { name: /停用 DSH 对「quiet-notes」的原位可见？/ });
   await expect(stopConfirm).toBeVisible();
   await stopConfirm.getByRole('button', { name: '停用并纳入管理' }).click();

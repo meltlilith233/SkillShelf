@@ -6,6 +6,28 @@ import { createSandbox, ensureDir, pathExists, writeSkill, type Sandbox } from '
 
 let box: Sandbox;
 
+interface StoredConfig {
+  trash: Array<{ id: string; name: string; trashPath: string }>;
+}
+
+async function readStoredConfig(): Promise<StoredConfig> {
+  return JSON.parse(await fs.readFile(path.join(box.data, 'config.json'), 'utf8')) as StoredConfig;
+}
+
+async function rewriteTrashPath(entryId: string, trashPath: string): Promise<void> {
+  const config = await readStoredConfig();
+  const record = config.trash.find((item) => item.id === entryId);
+  if (!record) throw new Error(`找不到回收站记录 ${entryId}`);
+  record.trashPath = trashPath;
+  await fs.writeFile(path.join(box.data, 'config.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
+}
+
+async function reloadService(): Promise<SkillshelfService> {
+  const service = new SkillshelfService({ homeDir: box.home, dataDir: box.data });
+  await service.init();
+  return service;
+}
+
 beforeEach(async () => {
   box = await createSandbox();
   await Promise.all(
@@ -228,5 +250,206 @@ describe('recycle bin', () => {
     const restored = await service.restoreTrashEntry({ entryId: entry.id });
     expect(restored.snapshot.skills.some((item) => item.name === 'legacy-ignored')).toBe(true);
     expect(await pathExists(legacyDir)).toBe(true);
+  });
+
+  it('rejects deleting a trash entry whose stored path points outside the trash directory', async () => {
+    await writeSkill(box.skillsDir, 'outside-delete');
+    const scanned = await box.service.scan();
+    const skill = scanned.skills.find((item) => item.name === 'outside-delete')!;
+    const removed = await box.service.removeSkills({ skillIds: [skill.id] });
+    const entry = removed.snapshot.trash[0]!;
+
+    const outsideDir = path.join(box.root, 'outside-delete-target');
+    await ensureDir(outsideDir);
+    await fs.writeFile(path.join(outsideDir, 'keep.txt'), 'outside stays\n', 'utf8');
+    await rewriteTrashPath(entry.id, outsideDir);
+
+    const service = await reloadService();
+    await expect(service.deleteTrashEntry({ entryId: entry.id })).rejects.toMatchObject({
+      code: 'FS_ERROR',
+      message: '回收站项目路径不合法，拒绝删除。',
+    });
+
+    expect(await pathExists(outsideDir)).toBe(true);
+    expect(await fs.readFile(path.join(outsideDir, 'keep.txt'), 'utf8')).toBe('outside stays\n');
+    const snapshot = await service.scan();
+    expect(snapshot.trash.map((item) => item.id)).toContain(entry.id);
+    const stored = await readStoredConfig();
+    expect(stored.trash.map((item) => item.id)).toContain(entry.id);
+  });
+
+  it('emptyTrash rejects an entry pointing outside the trash directory while still clearing valid entries', async () => {
+    await writeSkill(box.skillsDir, 'empty-valid');
+    await writeSkill(box.skillsDir, 'empty-outside');
+    const scanned = await box.service.scan();
+    const ids = scanned.skills
+      .filter((item) => item.name === 'empty-valid' || item.name === 'empty-outside')
+      .map((item) => item.id);
+    expect(ids).toHaveLength(2);
+    const removed = await box.service.removeSkills({ skillIds: ids });
+    expect(removed.snapshot.trash).toHaveLength(2);
+    const validEntry = removed.snapshot.trash.find((item) => item.name === 'empty-valid')!;
+    const outsideEntry = removed.snapshot.trash.find((item) => item.name === 'empty-outside')!;
+
+    const outsideDir = path.join(box.root, 'outside-empty-target');
+    await ensureDir(outsideDir);
+    await fs.writeFile(path.join(outsideDir, 'keep.txt'), 'outside stays\n', 'utf8');
+    await rewriteTrashPath(outsideEntry.id, outsideDir);
+
+    const service = await reloadService();
+    const emptied = await service.emptyTrash();
+    expect(emptied.snapshot.trash.map((item) => item.id)).toEqual([outsideEntry.id]);
+    expect(emptied.message).toContain('已彻底删除 1 项');
+    expect(emptied.message).toContain(`${outsideEntry.name}：路径不合法`);
+    expect(await pathExists(validEntry.trashPath)).toBe(false);
+    expect(await pathExists(outsideDir)).toBe(true);
+    expect(await fs.readFile(path.join(outsideDir, 'keep.txt'), 'utf8')).toBe('outside stays\n');
+    const stored = await readStoredConfig();
+    expect(stored.trash.map((item) => item.id)).toEqual([outsideEntry.id]);
+  });
+
+  it('emptyTrash rejects an entry that resolves outside the trash directory through a directory link while still clearing valid entries', async (context) => {
+    await writeSkill(box.skillsDir, 'empty-link-escape');
+    await writeSkill(box.skillsDir, 'empty-link-valid');
+    const scanned = await box.service.scan();
+    const ids = scanned.skills
+      .filter((item) => item.name === 'empty-link-escape' || item.name === 'empty-link-valid')
+      .map((item) => item.id);
+    expect(ids).toHaveLength(2);
+    const removed = await box.service.removeSkills({ skillIds: ids });
+    expect(removed.snapshot.trash).toHaveLength(2);
+    const escapeEntry = removed.snapshot.trash.find((item) => item.name === 'empty-link-escape')!;
+    const validEntry = removed.snapshot.trash.find((item) => item.name === 'empty-link-valid')!;
+
+    const outsideDir = path.join(box.root, 'outside-empty-link-target');
+    const victimDir = path.join(outsideDir, 'victim');
+    await ensureDir(victimDir);
+    await fs.writeFile(path.join(victimDir, 'sentinel.txt'), 'victim stays\n', 'utf8');
+    await fs.writeFile(path.join(outsideDir, 'keep.txt'), 'outside stays\n', 'utf8');
+    const linkPath = path.join(box.service.trashDir, 'empty-link-dir');
+    try {
+      await fs.symlink(outsideDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      context.skip();
+      return;
+    }
+
+    await rewriteTrashPath(escapeEntry.id, path.join(linkPath, 'victim'));
+    const service = await reloadService();
+    const emptied = await service.emptyTrash();
+    expect(emptied.snapshot.trash.map((item) => item.id)).toEqual([escapeEntry.id]);
+    expect(emptied.message).toContain('已彻底删除 1 项');
+    expect(emptied.message).toContain(`${escapeEntry.name}：路径不合法`);
+    expect(await pathExists(validEntry.trashPath)).toBe(false);
+    expect(await pathExists(victimDir)).toBe(true);
+    expect(await fs.readFile(path.join(victimDir, 'sentinel.txt'), 'utf8')).toBe('victim stays\n');
+    expect(await fs.readFile(path.join(outsideDir, 'keep.txt'), 'utf8')).toBe('outside stays\n');
+    const stored = await readStoredConfig();
+    expect(stored.trash.map((item) => item.id)).toEqual([escapeEntry.id]);
+  });
+
+  it('rejects deleting a trash entry that resolves outside the trash directory through a directory link', async (context) => {
+    await writeSkill(box.skillsDir, 'escape-link');
+    const scanned = await box.service.scan();
+    const skill = scanned.skills.find((item) => item.name === 'escape-link')!;
+    const removed = await box.service.removeSkills({ skillIds: [skill.id] });
+    const entry = removed.snapshot.trash[0]!;
+
+    const outsideDir = path.join(box.root, 'outside-link-target');
+    const victimDir = path.join(outsideDir, 'victim');
+    await ensureDir(victimDir);
+    await fs.writeFile(path.join(outsideDir, 'keep.txt'), 'outside stays\n', 'utf8');
+    const linkPath = path.join(box.service.trashDir, 'escape-link-dir');
+    try {
+      await fs.symlink(outsideDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      context.skip();
+      return;
+    }
+
+    await rewriteTrashPath(entry.id, path.join(linkPath, 'victim'));
+    const service = await reloadService();
+    await expect(service.deleteTrashEntry({ entryId: entry.id })).rejects.toMatchObject({
+      code: 'FS_ERROR',
+      message: '回收站项目路径不合法，拒绝删除。',
+    });
+
+    expect(await pathExists(victimDir)).toBe(true);
+    expect(await fs.readFile(path.join(outsideDir, 'keep.txt'), 'utf8')).toBe('outside stays\n');
+    const snapshot = await service.scan();
+    expect(snapshot.trash.map((item) => item.id)).toContain(entry.id);
+  });
+
+  it('drops trash records whose directories are already missing without failing', async () => {
+    await writeSkill(box.skillsDir, 'missing-trash-dir');
+    const scanned = await box.service.scan();
+    const skill = scanned.skills.find((item) => item.name === 'missing-trash-dir')!;
+    const removed = await box.service.removeSkills({ skillIds: [skill.id] });
+    const entry = removed.snapshot.trash[0]!;
+    await fs.rm(entry.trashPath, { recursive: true, force: true });
+    expect(await pathExists(entry.trashPath)).toBe(false);
+
+    const deleted = await box.service.deleteTrashEntry({ entryId: entry.id });
+    expect(deleted.snapshot.trash).toHaveLength(0);
+    expect(deleted.message).toContain('已彻底删除');
+    const storedAfterDelete = await readStoredConfig();
+    expect(storedAfterDelete.trash).toHaveLength(0);
+
+    await writeSkill(box.skillsDir, 'missing-trash-empty');
+    const rescanned = await box.service.scan();
+    const second = rescanned.skills.find((item) => item.name === 'missing-trash-empty')!;
+    const secondRemoved = await box.service.removeSkills({ skillIds: [second.id] });
+    const secondEntry = secondRemoved.snapshot.trash[0]!;
+    await fs.rm(secondEntry.trashPath, { recursive: true, force: true });
+
+    const emptied = await box.service.emptyTrash();
+    expect(emptied.snapshot.trash).toHaveLength(0);
+    expect(emptied.message).toContain('彻底删除 1 项');
+    expect(emptied.message).not.toContain('未能删除');
+  });
+
+  it('rejects deleting or emptying a trash entry whose stored path is itself a directory link pointing outside the trash directory', async (context) => {
+    await writeSkill(box.skillsDir, 'link-self-entry');
+    const scanned = await box.service.scan();
+    const skill = scanned.skills.find((item) => item.name === 'link-self-entry')!;
+    const removed = await box.service.removeSkills({ skillIds: [skill.id] });
+    const entry = removed.snapshot.trash[0]!;
+
+    const outsideDir = path.join(box.root, 'outside-link-self-target');
+    const victimDir = path.join(outsideDir, 'victim');
+    await ensureDir(victimDir);
+    await fs.writeFile(path.join(victimDir, 'sentinel.txt'), 'victim stays\n', 'utf8');
+    await fs.writeFile(path.join(outsideDir, 'keep.txt'), 'outside stays\n', 'utf8');
+    const linkPath = path.join(box.service.trashDir, 'link-self-dir');
+    try {
+      await fs.symlink(outsideDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+    } catch {
+      context.skip();
+      return;
+    }
+
+    await rewriteTrashPath(entry.id, linkPath);
+    const service = await reloadService();
+    await expect(service.deleteTrashEntry({ entryId: entry.id })).rejects.toMatchObject({
+      code: 'FS_ERROR',
+      message: '回收站项目路径不合法，拒绝删除。',
+    });
+    expect(await pathExists(victimDir)).toBe(true);
+    expect(await fs.readFile(path.join(victimDir, 'sentinel.txt'), 'utf8')).toBe('victim stays\n');
+    expect(await fs.readFile(path.join(outsideDir, 'keep.txt'), 'utf8')).toBe('outside stays\n');
+    const snapshot = await service.scan();
+    expect(snapshot.trash.map((item) => item.id)).toContain(entry.id);
+    const storedAfterDelete = await readStoredConfig();
+    expect(storedAfterDelete.trash.map((item) => item.id)).toContain(entry.id);
+
+    const emptied = await service.emptyTrash();
+    expect(emptied.snapshot.trash.map((item) => item.id)).toEqual([entry.id]);
+    expect(emptied.message).toContain('已彻底删除 0 项');
+    expect(emptied.message).toContain(`${entry.name}：路径不合法`);
+    expect(await pathExists(victimDir)).toBe(true);
+    expect(await fs.readFile(path.join(victimDir, 'sentinel.txt'), 'utf8')).toBe('victim stays\n');
+    expect(await fs.readFile(path.join(outsideDir, 'keep.txt'), 'utf8')).toBe('outside stays\n');
+    const storedAfterEmpty = await readStoredConfig();
+    expect(storedAfterEmpty.trash.map((item) => item.id)).toEqual([entry.id]);
   });
 });

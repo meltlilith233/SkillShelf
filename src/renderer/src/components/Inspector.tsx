@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import type { AgentView, ScopeKey, SkillView } from '@shared/contracts';
+import type { AgentView, Issue, ScopeKey, SkillView } from '@shared/contracts';
 import { cn } from '../lib/cn';
 import { copyText } from '../lib/clipboard';
 import {
@@ -30,6 +30,7 @@ import {
 } from '../lib/derive';
 import { ATTENTION_SKILL_STATUSES, SKILL_STATUS_FALLBACK } from '../lib/labels';
 import { useRuntime } from '../hooks/useRuntime';
+import { AdoptUpstreamDialog } from './AdoptUpstreamDialog';
 import { ConfirmDialog } from './ConfirmDialog';
 import { Tip } from './Tooltip';
 import { AgentGlyph, Spinner } from './ui';
@@ -94,6 +95,7 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
   const [locationOpen, setLocationOpen] = useState(false);
+  const [adoptIssue, setAdoptIssue] = useState<Issue | null>(null);
 
   const inPlace = skill.placement === 'in-place';
   const ownerLabel = skill.ownerScope === 'global' ? null : scopeLabel(snapshot, skill.ownerScope);
@@ -220,7 +222,10 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
                           action.tone === 'primary' ? 'btn--primary' : action.tone === 'danger' ? 'btn--soft btn--danger-text' : 'btn--quiet',
                         )}
                         disabled={pendingIssueActions.has(`${issue.id}::${action.id}`)}
-                        onClick={() => void handleIssueAction(issue.id, action.id)}
+                        onClick={() => {
+                          if (action.id === 'adopt-upstream') setAdoptIssue(issue);
+                          else void handleIssueAction(issue.id, action.id);
+                        }}
                       >
                         {action.label}
                       </button>
@@ -464,6 +469,16 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
             本地技能会把磁盘目录移入左侧「回收站」，可在那里恢复到原位置或彻底删除。
           </>
         }
+      />
+
+      <AdoptUpstreamDialog
+        issue={adoptIssue}
+        onClose={() => setAdoptIssue(null)}
+        onConfirm={(issue) => {
+          setAdoptIssue(null);
+          const action = issue.actions.find((item) => item.id === 'adopt-upstream');
+          if (action) void handleIssueAction(issue.id, action.id);
+        }}
       />
     </div>
   );

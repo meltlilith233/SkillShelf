@@ -245,10 +245,10 @@ test('adopts a workspace in-place skill when stopping native visibility or enabl
   const managedHome = path.join(env.data, 'library', 'workspaces', workspaceId, 'film-review');
   const row = skillRow(page, 'film-review');
   await expect(row).toContainText('原位');
-  await expect(bookmark(row, /Claude · film-review：原位可见，尚无激活记录。打开详情查看/)).toBeVisible();
+  await expect(bookmark(row, /Claude · film-review：原位可见，点击停用并纳入管理/)).toBeVisible();
 
   // Stopping the native visibility of Claude requires adopting the Home; undo restores the original folder.
-  await bookmark(row, /Claude · film-review：原位可见，尚无激活记录。打开详情查看/).click();
+  await bookmark(row, /Claude · film-review：原位可见，点击停用并纳入管理/).click();
   const stopConfirm = page.getByRole('alertdialog', { name: /停用 Claude Code 对「film-review」的原位可见？/ });
   await expect(stopConfirm).toBeVisible();
   await stopConfirm.getByRole('button', { name: '停用并纳入管理' }).click();
@@ -267,7 +267,7 @@ test('adopts a workspace in-place skill when stopping native visibility or enabl
   expect(await lstatKind(originalHome)).toBe('dir');
   expect(await lstatKind(managedHome)).toBe('missing');
   await expect(row).toContainText('原位');
-  await expect(bookmark(row, /Claude · film-review：原位可见，尚无激活记录。打开详情查看/)).toBeVisible();
+  await expect(bookmark(row, /Claude · film-review：原位可见，点击停用并纳入管理/)).toBeVisible();
 
   // Enable the in-place skill for Codex inside its owning workspace: a plain link to the original Home.
   await bookmark(row, /Codex · film-review：未启用。点击在「Film」启用/).click();

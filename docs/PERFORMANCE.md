@@ -49,7 +49,7 @@
 1. **中小型书架保持普通语义 DOM**：可见技能 ≤80 个时使用普通列表；技能行上 `content-visibility: auto` + `contain-intrinsic-size: auto 114px` 让屏外行跳过布局/绘制。
 2. **大型书架窗口化**：可见技能 >80 个时，用 [`@tanstack/react-virtual`](https://tanstack.com/virtual)（v3.15）只挂载视口附近的行（overscan 6，行高估算 114 px，逐行动态测量），以 `scrollMargin` 对齐 `.app-main` 滚动容器。500 行时首屏同时挂载约 12 行而非 500 行，筛选/清空无需重新挂载 500 个组件及其 2500 个书签控件。
 3. **筛选在输入事件内完成**：没有网络/主进程往返；`aria-live` 的精确计数仍然更新为 500 个技能的范围（例如 `显示 100 / 500 个技能`），即使 DOM 只挂载窗口内的 11 行。
-4. **验证覆盖**：`scripts/benchmark.mjs` 在 500 个技能下测量首屏挂载行数、启动与搜索响应；范围切换、启停、原位纳入、继承迁移与批量操作由 `tests/e2e/smoke.spec.ts`、`tests/e2e/catalog-flow.spec.ts`、`tests/e2e/scope-flow.spec.ts` 与 `tests/e2e/all-view.spec.ts` 覆盖。
+4. **验证覆盖**：`scripts/benchmark.mjs` 在 500 个技能下测量首屏挂载行数、启动与搜索响应；范围切换、启停、原位纳入、继承迁移与批量操作由 `tests/e2e/smoke.spec.ts`、`tests/e2e/catalog-flow.spec.ts`、`tests/e2e/scope-flow.spec.ts` 与 `tests/e2e/all-view.spec.ts` 覆盖；500 技能虚拟化、滚动、搜索与启停由 `tests/e2e/large-shelf.spec.ts` 覆盖。
 
 ## 已知边界
 
