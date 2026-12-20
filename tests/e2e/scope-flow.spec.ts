@@ -55,7 +55,7 @@ test('keeps scopes independent: shelves by enabled scope, inherited move with un
   await expect(page.locator('.scope-switch__item[aria-pressed="true"]')).toContainText('全局');
   await expect(page.locator('.tree-group').filter({ hasText: '本地' })).toBeVisible();
   await expect(skillRow(page, 'film-review')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '从全局书库启用…' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /从全局书库启用/ })).toHaveCount(0);
 
   // Enable the shared skill for Claude globally; DSH sees it natively from the shared root.
   const sharedRow = skillRow(page, 'shared-kit');
@@ -80,12 +80,13 @@ test('keeps scopes independent: shelves by enabled scope, inherited move with un
   await expect(page.locator('.tree-group').filter({ hasText: '项目技能' })).toHaveCount(0);
   await expect(page.locator('.workspace-inherit-note')).toContainText('另有 1 个全局启用的技能对所有工作区生效');
 
-  // Borrow the global skill into Film from the picker; since it is still in-place, confirm adoption first.
-  await page.getByRole('button', { name: '从全局书库启用…' }).first().click();
-  const picker = page.getByRole('dialog', { name: '从全局书库启用' });
+  // Enable any collected skill in Film from the all-skills picker.
+  await page.locator('.page-head__actions').getByRole('button', { name: '查看全部技能' }).click();
+  const picker = page.getByRole('dialog', { name: '从全部技能启用' });
   await expect(picker).toBeVisible();
   const pickerItem = picker.locator('.shelf-picker__item').filter({ hasText: 'shared-kit' });
   await expect(pickerItem).toBeVisible();
+  await expect(picker.locator('.shelf-picker__item').filter({ hasText: 'film-review' })).toBeVisible();
   await expect(bookmark(pickerItem, /Claude · shared-kit：继承全局启用。点击改为在此作用域启用/)).toBeVisible();
   await bookmark(pickerItem, /Codex · shared-kit：未启用。点击在「Film」启用/).click();
 
@@ -190,9 +191,11 @@ test('keeps scopes independent: shelves by enabled scope, inherited move with un
   await addWorkspace(page, design, 'Design');
   await waitForInventory(page, 0);
   await expect(page.getByRole('heading', { name: '「Design」还没有启用任何技能' })).toBeVisible();
-  await page.locator('.empty-state').getByRole('button', { name: '从全局书库启用…' }).click();
-  const designPicker = page.getByRole('dialog', { name: '从全局书库启用' });
+  await expect(page.locator('.page-head__actions').getByRole('button', { name: '查看全部技能' })).toBeVisible();
+  await page.locator('.empty-state').getByRole('button', { name: '查看全部技能' }).click();
+  const designPicker = page.getByRole('dialog', { name: '从全部技能启用' });
   await expect(designPicker).toBeVisible();
+  await expect(designPicker.locator('.shelf-picker__item').filter({ hasText: 'film-review' })).toBeVisible();
   // The managed skill no longer needs adoption, so the bookmark enables it directly.
   await bookmark(
     designPicker.locator('.shelf-picker__item').filter({ hasText: 'shared-kit' }),
@@ -351,10 +354,11 @@ test('shows a skill on every shelf where it is enabled, keeping ownership out of
   await expect(page.locator('.tree-group').filter({ hasText: '来自全局书库' })).toHaveCount(0);
   await expect(page.locator('.workspace-inherit-note')).toContainText('另有 1 个全局启用的技能对所有工作区生效');
 
-  // Enable the global skill for Codex inside Film; it joins Film's shelf without changing owner or global state.
-  await page.getByRole('button', { name: '从全局书库启用…' }).first().click();
-  const picker = page.getByRole('dialog', { name: '从全局书库启用' });
+  // Enable any collected skill in Film from the all-skills picker.
+  await page.locator('.page-head__actions').getByRole('button', { name: '查看全部技能' }).click();
+  const picker = page.getByRole('dialog', { name: '从全部技能启用' });
   await expect(picker).toBeVisible();
+  await expect(picker.locator('.shelf-picker__item').filter({ hasText: 'film-review' })).toBeVisible();
   await bookmark(
     picker.locator('.shelf-picker__item').filter({ hasText: 'shared-kit' }),
     /Codex · shared-kit：未启用。点击在「Film」启用/,

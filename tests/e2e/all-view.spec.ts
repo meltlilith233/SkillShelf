@@ -32,12 +32,18 @@ test('keeps a disabled skill in 全部 only, and enables it from the detail matr
   await stopConfirm.getByRole('button', { name: '停用并纳入管理' }).click();
   await expect(stopConfirm).toBeHidden();
 
-  // The global shelf holds nothing and points at the view that still has the skill.
+  // The global shelf holds nothing; 查看全部技能 opens the picker for every collected skill instead.
   await expect(skillRow(page, 'quiet-notes')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: '全局还没有启用任何技能' })).toBeVisible();
   await page.locator('.empty-state').getByRole('button', { name: '查看全部技能' }).click();
+  const picker = page.getByRole('dialog', { name: '从全部技能启用' });
+  await expect(picker).toBeVisible();
+  await expect(picker.locator('.shelf-picker__item').filter({ hasText: 'quiet-notes' })).toBeVisible();
+  await picker.getByRole('button', { name: '关闭对话框' }).click();
+  await expect(picker).toBeHidden();
 
-  // 全部 lists it with its scopes, without bookmarks, and it can be selected or removed here.
+  // The 全部 tab still lists disabled skills with their scopes, without bookmarks; they can be selected or removed there.
+  await selectScope(page, '全部');
   await expect(page.locator('.scope-switch__item[aria-pressed="true"]')).toContainText('全部');
   const allRow = skillRow(page, 'quiet-notes');
   await expect(allRow).toBeVisible();

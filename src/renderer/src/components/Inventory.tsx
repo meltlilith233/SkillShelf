@@ -44,7 +44,7 @@ import { useRuntime, type InventoryFilter } from '../hooks/useRuntime';
 import { ConfirmDialog } from './ConfirmDialog';
 import { SkillRow } from './SkillRow';
 import { ShelfEmptyArt } from './EmptyArt';
-import { GlobalShelfPicker } from './GlobalShelfPicker';
+import { AllSkillsPicker } from './AllSkillsPicker';
 import { Kbd } from './ui';
 
 interface InventoryProps {
@@ -707,8 +707,8 @@ export function Inventory({ searchRef }: InventoryProps) {
             </button>
           ) : (
             <button type="button" className="btn btn--primary" onClick={() => setPickerOpen(true)}>
-              <LibraryBig size={15} strokeWidth={2} aria-hidden="true" />
-              从全局书库启用…
+              <Layers size={15} strokeWidth={2} aria-hidden="true" />
+              查看全部技能
             </button>
           )}
         </div>
@@ -797,12 +797,12 @@ export function Inventory({ searchRef }: InventoryProps) {
               </p>
               <div className="empty-state__actions">
                 <button type="button" className="btn btn--primary" onClick={() => setPickerOpen(true)}>
-                  <LibraryBig size={15} strokeWidth={2} aria-hidden="true" />
-                  从全局书库启用…
+                  <Layers size={15} strokeWidth={2} aria-hidden="true" />
+                  查看全部技能
                 </button>
               </div>
               <p className="empty-state__hint">
-                只读取项目目录，不会移动、复制或改写其中的文件。全局书库里的技能启用到这里后会和项目里的技能一起显示。
+                只读取项目目录，不会移动、复制或改写其中的文件。从全部技能里启用到这里的技能会和项目里的技能一起显示。
               </p>
             </section>
           )
@@ -816,16 +816,10 @@ export function Inventory({ searchRef }: InventoryProps) {
               技能库里已收录 {snapshot.skills.length} 个技能，在{isGlobal ? '全局' : `「${workspaceName}」`}启用之后才会出现在这里。
             </p>
             <div className="empty-state__actions">
-              <button type="button" className="btn btn--primary" onClick={() => setScope(ALL_SCOPE)}>
+              <button type="button" className="btn btn--primary" onClick={() => setPickerOpen(true)}>
                 <Layers size={15} strokeWidth={2} aria-hidden="true" />
                 查看全部技能
               </button>
-              {!isGlobal ? (
-                <button type="button" className="btn btn--soft" onClick={() => setPickerOpen(true)}>
-                  <LibraryBig size={15} strokeWidth={2} aria-hidden="true" />
-                  从全局书库启用…
-                </button>
-              ) : null}
             </div>
           </section>
         )
@@ -1115,11 +1109,11 @@ export function Inventory({ searchRef }: InventoryProps) {
         </>
       )}
 
-      <GlobalShelfPicker
+      <AllSkillsPicker
         open={pickerOpen}
         onOpenChange={setPickerOpen}
-        workspaceId={isLibraryView ? null : scopeKey}
-        workspaceName={workspaceName}
+        scopeKey={scopeKey}
+        scopeName={scopeName}
       />
 
       <ConfirmDialog
