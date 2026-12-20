@@ -44,7 +44,7 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 | 路径 | 职责 |
 | --- | --- |
 | `src/shared/contracts.ts` | 唯一跨进程契约：领域视图、请求/响应、`Snapshot`、`IPC_CHANNELS`、`SkillshelfApi`、常量与限制。 |
-| `src/core/service.ts` | 业务编排门面：初始化、扫描/校准、激活、撤销、来源、刷新、issue 处理、工作区/本地目录/自定义 Agent、设置与快照。 |
+| `src/core/service.ts` | 业务编排门面：初始化、扫描/校准、激活、撤销、来源、刷新、issue 处理、工作区/本地目录/自定义 Agent、回收站、设置与快照。 |
 | `src/core/adapters.ts` | 内置与自定义 Agent 的根目录/优先级/物化/探测、`AgentView`、`isAgentTargetable`。 |
 | `src/core/skills.ts` | `SKILL.md` frontmatter 解析、调用策略提取、文件名/体积限制、Manifest 哈希与差异。 |
 | `src/core/github.ts` | GitHub 引用解析（`owner/repo`、URL、`/tree/<ref>/<path>`、SSH）、refs 树解析、ref 最长匹配。 |
