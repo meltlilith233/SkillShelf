@@ -811,7 +811,7 @@ export function Settings() {
           )}
           {materialization ? (
             <p className="agent-footnote">
-              启用时，SkillShelf 用{MATERIALIZATION_LABELS[materialization]}把 Agent 目录里的技能指向唯一本体。
+              启用时，SkillShelf 用{MATERIALIZATION_LABELS[materialization]}把 Agent 目录里的技能指向技能库中对应的一份副本。
             </p>
           ) : null}
         </Section>
@@ -837,7 +837,7 @@ export function Settings() {
               <li>
                 <BookCopy size={16} strokeWidth={1.7} aria-hidden="true" />
                 <span>
-                  <strong>单一本体</strong> 每个技能只有一份权威目录，Agent 看到的是指向它的链接投影。
+                  <strong>多份副本</strong> 同名技能目录放在多个 Agent 位置时各自保留内容，不合并、不覆盖；Agent 看到的是指向对应副本的链接投影。
                 </span>
               </li>
               <li>
@@ -859,7 +859,7 @@ export function Settings() {
                 打开数据目录
               </button>
             </div>
-            <p className="about-foot">SkillShelf {app.version} · 本地优先 / 单一本体 / 不保存凭据</p>
+            <p className="about-foot">SkillShelf {app.version} · 本地优先 / 多份副本 / 不保存凭据</p>
           </div>
         </Section>
       </div>

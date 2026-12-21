@@ -90,9 +90,10 @@ export function ownedSkillsForScope(snapshot: Snapshot, scopeKey: ScopeKey): Ski
 
 /**
  * A skill is on a scope's shelf when it is really there: it has an activation record in that
- * scope, or its Home is an in-place directory owned by that scope. Any activation record counts so
- * blocked or broken projections stay visible where they were enabled. Skills that are merely owned
- * by the scope, or that a workspace only inherits from the global projection, stay off the shelf.
+ * scope, or one of its copies is still an in-place directory owned by that scope. Any activation
+ * record counts so blocked or broken projections stay visible where they were enabled. Skills
+ * that are merely owned by the scope, or that a workspace only inherits from the global
+ * projection, stay off the shelf.
  */
 export function shelfSkillsForScope(snapshot: Snapshot, scopeKey: ScopeKey): SkillView[] {
   const inScope = new Set<string>();
@@ -100,8 +101,16 @@ export function shelfSkillsForScope(snapshot: Snapshot, scopeKey: ScopeKey): Ski
     if (relation.scopeKey === scopeKey) inScope.add(relation.skillId);
   }
   return snapshot.skills.filter(
-    (skill) => inScope.has(skill.id) || (skill.placement === 'in-place' && skill.ownerScope === scopeKey),
+    (skill) =>
+      inScope.has(skill.id) ||
+      (skill.ownerScope === scopeKey && hasInPlaceCopy(skill)),
   );
+}
+
+/** True while any physical copy of the skill still sits in place instead of the managed library. */
+function hasInPlaceCopy(skill: SkillView): boolean {
+  if (skill.copies.length === 0) return skill.placement === 'in-place';
+  return skill.copies.some((copy) => !copy.managed);
 }
 
 /** Skills a view lists: every collected skill in 全部, the scope shelf in a scope view. */

@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { SkillshelfService } from '../../src/core/service';
+import { ALL_SCOPE, shelfSkillsForScope, skillsForView } from '../../src/renderer/src/lib/derive';
 import { createSandbox, ensureDir, pathExists, writeSkill, type Sandbox } from '../helpers/fixtures';
 
 let box: Sandbox;
@@ -203,6 +204,9 @@ describe('same-name skill copies', () => {
 
     const undone = await box.service.undo({ undoToken: adopted.undoToken! });
     expect(undone.verified).toBe(true);
+    expect(undone.message).toContain('DSH');
+    expect(undone.message).toContain('Codex');
+    expect(undone.message).toContain('恢复原位可见');
     expect((await fs.lstat(sharedGlobal)).isDirectory()).toBe(true);
     expect(await pathExists(managedHome)).toBe(false);
     const row = undone.snapshot.skills.find((item) => item.id === skill.id)!;
@@ -387,5 +391,33 @@ describe('same-name skill copies', () => {
     expect(deleted.snapshot.trash).toHaveLength(0);
     expect(await pathExists(entryAgain.trashPath)).toBe(false);
     expect(await pathExists(extraTrashPath)).toBe(false);
+  });
+
+  it('keeps the skill on its workspace shelf while another in-place copy is still read by an Agent', async () => {
+    const project = path.join(box.root, 'project-shelf-copies');
+    const sharedCopy = await writeSkill(path.join(project, '.agents', 'skills'), 'browse', { description: 'Shared.' });
+    await writeSkill(path.join(project, '.claude', 'skills'), 'browse', { description: 'Claude.' });
+    const added = await box.service.addWorkspace({ path: project });
+    const ws = added.workspaceId;
+    const skill = added.snapshot.skills.find((item) => item.name === 'browse')!;
+
+    const adopted = await box.service.adoptSkill({ skillId: skill.id, agentId: 'dsh' });
+    expect(adopted.verified).toBe(true);
+    const row = adopted.snapshot.skills.find((item) => item.id === skill.id)!;
+    expect(row.placement).toBe('managed');
+    expect(row.copies.filter((copy) => !copy.managed)).toHaveLength(1);
+    expect(adopted.snapshot.effective[skill.id]!['claude-code']![ws]).toMatchObject({
+      visible: true,
+      status: 'available',
+      via: 'native',
+    });
+    expect(shelfSkillsForScope(adopted.snapshot, ws).map((item) => item.id)).toEqual([skill.id]);
+
+    const second = await box.service.adoptSkill({ skillId: skill.id, agentId: 'claude-code' });
+    expect(second.verified).toBe(true);
+    expect(second.snapshot.skills.find((item) => item.id === skill.id)!.copies.every((copy) => copy.managed)).toBe(true);
+    expect(shelfSkillsForScope(second.snapshot, ws)).toEqual([]);
+    expect(skillsForView(second.snapshot, ALL_SCOPE).map((item) => item.id)).toEqual([skill.id]);
+    expect(await pathExists(sharedCopy)).toBe(false);
   });
 });

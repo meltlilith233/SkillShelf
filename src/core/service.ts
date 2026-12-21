@@ -235,7 +235,7 @@ interface UndoEntry {
 
 interface NativeUndoEntry {
   skillId: string;
-  disabledAgentId: string;
+  stoppedAgentIds: string[];
   /** Primary adopted copy (kept for messages and older callers). */
   originalHomePath: string;
   managedHomePath: string;
@@ -438,6 +438,27 @@ export class SkillshelfService {
     return ownerScope === SCOPE_GLOBAL
       ? this.managedLocalHomePath(name)
       : this.managedWorkspaceHomePath(ownerScope, name);
+  }
+
+  /**
+   * Move already-relocated directories back in reverse order. Returns one readable
+   * description per directory that could not be moved, so callers never claim a rollback
+   * that did not happen.
+   */
+  private async rollbackRelocations(
+    moves: Array<{ sourceDir: string; targetDir: string }>,
+  ): Promise<string[]> {
+    const failures: string[] = [];
+    for (const move of [...moves].reverse()) {
+      try {
+        await relocateSkillHome(move);
+      } catch (error) {
+        failures.push(
+          `${this.display(move.sourceDir)} 无法移到 ${this.display(move.targetDir)}（${errorMessage(error)}）`,
+        );
+      }
+    }
+    return failures;
   }
 
   /** Readable, collision-free managed directory for an extra copy of a skill. */
@@ -3290,23 +3311,31 @@ export class SkillshelfService {
           await createDirectoryLink(targetHome, link.path, this.platform);
         }
       } catch (error) {
+        const rollbackFailures: string[] = [];
         for (const link of projectionLinks) {
           try {
             const stat = await fs.lstat(link.path).catch(() => null);
             if (stat?.isSymbolicLink()) await removeDirectoryLink(link.path);
-          } catch {
-            // best effort; recreated below once the Home is back
+          } catch (rollbackError) {
+            rollbackFailures.push(`${this.display(link.path)}（${errorMessage(rollbackError)}）`);
           }
         }
         try {
           await relocateSkillHome({ sourceDir: targetHome, targetDir: homeReal });
           for (const link of projectionLinks) {
-            await createDirectoryLink(homeReal, link.path, this.platform).catch(() => undefined);
+            try {
+              await createDirectoryLink(homeReal, link.path, this.platform);
+            } catch (rollbackError) {
+              rollbackFailures.push(`${this.display(link.path)}（${errorMessage(rollbackError)}）`);
+            }
           }
         } catch (rollbackError) {
+          rollbackFailures.push(`${this.display(homeReal)}（${errorMessage(rollbackError)}）`);
+        }
+        if (rollbackFailures.length > 0) {
           throw new AppError(
             'FS_ERROR',
-            `迁移未完成且恢复原状失败：${errorMessage(error)}；${errorMessage(rollbackError)}`,
+            `迁移未完成且恢复原状失败：${errorMessage(error)}；${rollbackFailures.join('；')}`,
           );
         }
         throw new AppError('FS_ERROR', `迁移未完成，已恢复原目录与链接：${errorMessage(error)}`);
@@ -3351,7 +3380,7 @@ export class SkillshelfService {
         undoToken = randomId('undo', 8);
         this.nativeUndoEntries.set(undoToken, {
           skillId: skill.id,
-          disabledAgentId: agent.id,
+          stoppedAgentIds: [agent.id],
           originalHomePath: homeReal,
           managedHomePath: managedReal,
           copies: [
@@ -3561,8 +3590,14 @@ export class SkillshelfService {
         movedPlans.push(plan);
       }
     } catch (error) {
-      for (const plan of [...movedPlans].reverse()) {
-        await relocateSkillHome({ sourceDir: plan.targetHome, targetDir: plan.sourceReal }).catch(() => undefined);
+      const rollbackFailures = await this.rollbackRelocations(
+        movedPlans.map((plan) => ({ sourceDir: plan.targetHome, targetDir: plan.sourceReal })),
+      );
+      if (rollbackFailures.length > 0) {
+        throw new AppError(
+          'FS_ERROR',
+          `纳入管理未完成：${errorMessage(error)}；原目录未能放回（${rollbackFailures.join('；')}），请到「全部」视图确认该技能的目录位置后再试。`,
+        );
       }
       throw new AppError('FS_ERROR', `纳入管理未完成，已恢复原目录：${errorMessage(error)}`);
     }
@@ -3586,21 +3621,34 @@ export class SkillshelfService {
         }
       }
     } catch (error) {
+      const restoreFailures: string[] = [];
       for (const item of touchedLinks) {
         try {
           const stat = await fs.lstat(item.path).catch(() => null);
           if (stat?.isSymbolicLink()) await removeDirectoryLink(item.path);
-        } catch {
-          // best effort; recreated once the copy is back
+        } catch (rollbackError) {
+          restoreFailures.push(`${this.display(item.path)}（${errorMessage(rollbackError)}）`);
         }
       }
-      for (const plan of [...plans].reverse()) {
-        await relocateSkillHome({ sourceDir: plan.targetHome, targetDir: plan.sourceReal }).catch(() => undefined);
-      }
+      restoreFailures.push(
+        ...(await this.rollbackRelocations(
+          plans.map((plan) => ({ sourceDir: plan.targetHome, targetDir: plan.sourceReal })),
+        )),
+      );
       for (const plan of plans) {
         for (const link of [...plan.linksToRemove, ...plan.linksToMove]) {
-          await createDirectoryLink(plan.sourceReal, link.path, this.platform).catch(() => undefined);
+          try {
+            await createDirectoryLink(plan.sourceReal, link.path, this.platform);
+          } catch (rollbackError) {
+            restoreFailures.push(`${this.display(link.path)}（${errorMessage(rollbackError)}）`);
+          }
         }
+      }
+      if (restoreFailures.length > 0) {
+        throw new AppError(
+          'FS_ERROR',
+          `纳入管理未完成：${errorMessage(error)}；部分目录或链接未能恢复（${restoreFailures.join('；')}），请到「全部」视图确认该技能的目录位置后再试。`,
+        );
       }
       throw new AppError('FS_ERROR', `纳入管理未完成，已恢复原目录与链接：${errorMessage(error)}`);
     }
@@ -3726,7 +3774,7 @@ export class SkillshelfService {
       undoToken = randomId('undo', 8);
       this.nativeUndoEntries.set(undoToken, {
         skillId: skill.id,
-        disabledAgentId: disableAgentId ?? '',
+        stoppedAgentIds,
         originalHomePath: adoptedCopies[0]!.originPath,
         managedHomePath: adoptedCopies[0]!.managedHomePath,
         copies: undoRecords,
@@ -3806,8 +3854,14 @@ export class SkillshelfService {
           moved.push(plan);
         }
       } catch (error) {
-        for (const plan of [...moved].reverse()) {
-          await relocateSkillHome({ sourceDir: plan.original, targetDir: plan.managedReal }).catch(() => undefined);
+        const rollbackFailures = await this.rollbackRelocations(
+          moved.map((plan) => ({ sourceDir: plan.original, targetDir: plan.managedReal })),
+        );
+        if (rollbackFailures.length > 0) {
+          throw new AppError(
+            'FS_ERROR',
+            `撤销未完成：${errorMessage(error)}；部分目录未能恢复到原状（${rollbackFailures.join('；')}），请到「全部」视图确认该技能的副本位置后再试。`,
+          );
         }
         throw new AppError('FS_ERROR', `撤销未完成，已保持托管状态：${errorMessage(error)}`);
       }
@@ -3824,21 +3878,34 @@ export class SkillshelfService {
           }
         }
       } catch (error) {
+        const restoreFailures: string[] = [];
         for (const item of touched) {
           try {
             const stat = await fs.lstat(item.path).catch(() => null);
             if (stat?.isSymbolicLink()) await removeDirectoryLink(item.path);
-          } catch {
-            // best effort; recreated once the copies are back in the library
+          } catch (rollbackError) {
+            restoreFailures.push(`${this.display(item.path)}（${errorMessage(rollbackError)}）`);
           }
         }
-        for (const plan of [...plans].reverse()) {
-          await relocateSkillHome({ sourceDir: plan.original, targetDir: plan.managedReal }).catch(() => undefined);
-        }
+        restoreFailures.push(
+          ...(await this.rollbackRelocations(
+            plans.map((plan) => ({ sourceDir: plan.original, targetDir: plan.managedReal })),
+          )),
+        );
         for (const plan of plans) {
           for (const link of plan.projections) {
-            await createDirectoryLink(plan.managedReal, link.path, this.platform).catch(() => undefined);
+            try {
+              await createDirectoryLink(plan.managedReal, link.path, this.platform);
+            } catch (rollbackError) {
+              restoreFailures.push(`${this.display(link.path)}（${errorMessage(rollbackError)}）`);
+            }
           }
+        }
+        if (restoreFailures.length > 0) {
+          throw new AppError(
+            'FS_ERROR',
+            `撤销未完成：${errorMessage(error)}；部分目录或链接未能恢复（${restoreFailures.join('；')}），请到「全部」视图确认该技能的副本位置后再试。`,
+          );
         }
         throw new AppError('FS_ERROR', `撤销未完成，已保持托管状态：${errorMessage(error)}`);
       }
@@ -3854,11 +3921,15 @@ export class SkillshelfService {
           restoredSkill?.copies.some((copy) => !copy.managed && samePath(copy.path, plan.restoredReal!)),
         ),
       );
-      const disabledName = entry.disabledAgentId ? this.agentName(entry.disabledAgentId) : '';
-      const firstShown = this.display(plans[0]!.restoredReal!);
-      const message = disabledName
-        ? `已撤销：「${skillName}」已迁回 ${firstShown}，${disabledName} 恢复原位可见。`
-        : `已撤销纳入管理：「${skillName}」已迁回 ${firstShown}。`;
+      const stoppedNames = entry.stoppedAgentIds.map((id) => this.agentName(id)).join('、');
+      const restoredShown = plans.map((plan) => this.display(plan.restoredReal!));
+      const shownText =
+        restoredShown.length > 2
+          ? `${restoredShown.slice(0, 2).join('、')} 等 ${restoredShown.length} 个目录`
+          : restoredShown.join('、');
+      const message = stoppedNames
+        ? `已撤销：「${skillName}」已迁回 ${shownText}，${stoppedNames} 恢复原位可见。`
+        : `已撤销纳入管理：「${skillName}」已迁回 ${shownText}。`;
       return {
         verified: Boolean(restoredSkill) && restoredAll,
         outcome: 'active',
@@ -5465,21 +5536,20 @@ export class SkillshelfService {
             movedPlans.push(plan);
           }
         } catch (error) {
-          for (const plan of [...movedPlans].reverse()) {
-            await relocateSkillHome({ sourceDir: plan.trashPath, targetDir: plan.sourceReal }).catch(
-              () => undefined,
-            );
-          }
-          push({ outcome: 'failed', message: `移除失败：${errorMessage(error)}` });
+          const rollbackFailures = await this.rollbackRelocations(
+            movedPlans.map((plan) => ({ sourceDir: plan.trashPath, targetDir: plan.sourceReal })),
+          );
+          const rollbackNote =
+            rollbackFailures.length > 0
+              ? `；原目录未能放回（${rollbackFailures.join('；')}），请在技能库确认目录位置后再试`
+              : '';
+          push({ outcome: 'failed', message: `移除失败：${errorMessage(error)}${rollbackNote}` });
           continue;
         }
-        const rollbackMoves = async (): Promise<void> => {
-          for (const plan of [...plans].reverse()) {
-            await relocateSkillHome({ sourceDir: plan.trashPath, targetDir: plan.sourceReal }).catch(
-              () => undefined,
-            );
-          }
-        };
+        const rollbackMoves = (): Promise<string[]> =>
+          this.rollbackRelocations(
+            plans.map((plan) => ({ sourceDir: plan.trashPath, targetDir: plan.sourceReal })),
+          );
         try {
           await this.removeActivationRecords((recordItem) => recordItem.skillId === skill.id, {
             removeExistingLinks: false,
@@ -5534,8 +5604,12 @@ export class SkillshelfService {
                 : `已移除「${skill.name}」；目录已移入回收站（${shownTrash}），可在左侧「回收站」恢复或彻底删除。`,
           });
         } catch (error) {
-          await rollbackMoves();
-          push({ outcome: 'failed', message: `移除失败：${errorMessage(error)}` });
+          const rollbackFailures = await rollbackMoves();
+          const rollbackNote =
+            rollbackFailures.length > 0
+              ? `；原目录未能放回（${rollbackFailures.join('；')}），请在技能库确认目录位置后再试`
+              : '';
+          push({ outcome: 'failed', message: `移除失败：${errorMessage(error)}${rollbackNote}` });
         }
       }
       const snapshot = await this.reconcileInternal();
@@ -5646,9 +5720,13 @@ export class SkillshelfService {
           moved.push(target);
         }
       } catch (error) {
-        for (const target of [...moved].reverse()) {
-          await relocateSkillHome({ sourceDir: target.originalHomePath, targetDir: target.sourceReal! }).catch(
-            () => undefined,
+        const rollbackFailures = await this.rollbackRelocations(
+          moved.map((target) => ({ sourceDir: target.originalHomePath, targetDir: target.sourceReal! })),
+        );
+        if (rollbackFailures.length > 0) {
+          throw new AppError(
+            'FS_ERROR',
+            `恢复未完成：${errorMessage(error)}；部分目录未能放回回收站（${rollbackFailures.join('；')}），请刷新回收站确认后再试。`,
           );
         }
         throw new AppError('FS_ERROR', `恢复未完成：${errorMessage(error)}`);

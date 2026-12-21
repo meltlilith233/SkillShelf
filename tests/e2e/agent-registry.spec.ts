@@ -30,7 +30,7 @@ test('agent registry starts as compact rows and expands details on demand', asyn
   await expect(section.locator('.agent-row__details')).toHaveCount(0);
   await expect(section.getByText('物化方式')).toHaveCount(0);
   await expect(section.locator('.agent-footnote')).toContainText(/目录联接|符号链接/);
-  await expect(section.locator('.agent-footnote')).toContainText('唯一本体');
+  await expect(section.locator('.agent-footnote')).toContainText('一份副本');
 
   const dsh = agentRow(page, section, 'DSH');
   const dshToggle = dsh.locator('.agent-row__toggle');

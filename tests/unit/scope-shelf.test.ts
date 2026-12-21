@@ -17,7 +17,14 @@ import {
   summarizeSkillEverywhere,
 } from '../../src/renderer/src/lib/derive';
 
-function skill(id: string, ownerScope: string, placement: 'managed' | 'in-place' = 'managed'): SkillView {
+function skill(
+  id: string,
+  ownerScope: string,
+  placement: 'managed' | 'in-place' = 'managed',
+  copies: SkillView['copies'] = [
+    { path: `/data/library/${id}`, displayPath: `/data/library/${id}`, managed: placement === 'managed' },
+  ],
+): SkillView {
   return {
     id,
     name: id,
@@ -30,6 +37,7 @@ function skill(id: string, ownerScope: string, placement: 'managed' | 'in-place'
     status: 'ready',
     statusLabel: '已就绪',
     updatedAt: '2026-01-01T00:00:00.000Z',
+    copies,
     duplicates: [],
     invocation: { readOnly: true, modelInvocable: null, userInvocable: null, note: '' },
   } as unknown as SkillView;
@@ -123,13 +131,24 @@ describe('scope shelves', () => {
     expect(shelfSkillsForScope(snapshot, 'global')).toEqual([]);
   });
 
-  it('keeps an in-place skill on the shelf that holds its files', () => {
+  it('keeps a skill on the shelf that holds its files', () => {
     const review = skill('review', 'film', 'in-place');
     const shared = skill('shared', 'global', 'in-place');
     const snapshot = snapshotWith([review, shared], []);
 
     expect(shelfSkillsForScope(snapshot, 'film').map((item) => item.id)).toEqual(['review']);
     expect(shelfSkillsForScope(snapshot, 'global').map((item) => item.id)).toEqual(['shared']);
+  });
+
+  it('keeps a mixed shelf skill on the shelf while one of its copies stays in place', () => {
+    const mixed = skill('mixed', 'film', 'managed', [
+      { path: '/data/library/mixed', displayPath: '/data/library/mixed', managed: true },
+      { path: '/project/film/.claude/skills/mixed', displayPath: 'D:/project/film/.claude/skills/mixed', managed: false },
+    ]);
+    const snapshot = snapshotWith([mixed], []);
+
+    expect(shelfSkillsForScope(snapshot, 'film').map((item) => item.id)).toEqual(['mixed']);
+    expect(shelfSkillsForScope(snapshot, 'global')).toEqual([]);
   });
 
   it('keeps a global in-place skill off a workspace shelf', () => {

@@ -230,7 +230,6 @@ describe('recycle bin', () => {
       managedWorkspaceSkills: [],
       activations: [],
       issues: [],
-      trash: [],
       ignoredLocalSkills: [legacyDir],
     };
     await fs.writeFile(path.join(box.data, 'config.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
