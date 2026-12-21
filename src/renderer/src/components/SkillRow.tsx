@@ -13,6 +13,7 @@ import { cn } from '../lib/cn';
 import {
   activationKey,
   getBookmarkState,
+  isInPlaceNative,
   skillStatusLabel,
   type BookmarkState,
   type SkillScopeSummary,
@@ -188,7 +189,7 @@ export function SkillRow({
                     scopeName={scopeName}
                     state={state}
                     pending={pending}
-                    nativeOpensAdopt={skill.placement === 'in-place' && scopeKey === skill.ownerScope}
+                    nativeOpensAdopt={scopeKey === skill.ownerScope && isInPlaceNative(skill, state.effective)}
                     onActivate={() => onAgentClick?.(agent, state)}
                   />
                 );

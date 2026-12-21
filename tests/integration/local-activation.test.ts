@@ -703,18 +703,20 @@ describe('local discovery directories and duplicates', () => {
     await expect(box.service.addLocalDir({ path: inside })).rejects.toMatchObject({ code: 'VALIDATION' });
   });
 
-  it('keeps one canonical Home and reports duplicate local copies without touching them', async () => {
+  it('keeps same-name local copies under one skill row without touching them', async () => {
     await writeSkill(box.skillsDir, 'first-dir', { name: 'dupe-skill', description: 'First copy.' });
     const other = path.join(box.root, 'other-local');
     const duplicate = await writeSkill(other, 'second-dir', { name: 'dupe-skill', description: 'Second copy.' });
+    const firstReal = await fs.realpath(path.join(box.skillsDir, 'first-dir'));
     const added = await box.service.addLocalDir({ path: other });
     const matches = added.snapshot.skills.filter((skill) => skill.name === 'dupe-skill');
     expect(matches).toHaveLength(1);
     const skill = matches[0]!;
     expect(skill.description).toBe('First copy.');
     const duplicateReal = await fs.realpath(duplicate);
-    expect(skill.duplicates.some((item) => item.path === duplicateReal)).toBe(true);
-    expect(added.snapshot.diagnostics.some((item) => item.code === 'duplicate-local')).toBe(true);
+    expect(skill.duplicates).toEqual([]);
+    expect(skill.copies.map((copy) => copy.path).sort()).toEqual([firstReal, duplicateReal].sort());
     expect(await pathExists(path.join(duplicate, 'SKILL.md'))).toBe(true);
+    expect(await fs.readFile(path.join(duplicate, 'SKILL.md'), 'utf8')).toContain('Second copy.');
   });
 });

@@ -55,6 +55,7 @@ import type {
   DeleteTrashEntryRequest,
   ScanDiagnostic,
   SettingsView,
+  SkillCopyView,
   SkillStatus,
   SkillView,
   Snapshot,
@@ -63,6 +64,7 @@ import type {
   SourcePreview,
   SourcePreviewRequest,
   SourceView,
+  StoppedAgentView,
   TrashEntryView,
   UpdateSettingsRequest,
   Workspace,
@@ -145,6 +147,7 @@ import {
   type RemoteSourceRecord,
   type SourceCatalogRecord,
   type TrashEntryRecord,
+  type TrashExtraCopyRecord,
   type WorkspaceRecord,
 } from './store';
 import {
@@ -165,6 +168,20 @@ export interface ServiceOptions {
   platform?: NodeJS.Platform;
 }
 
+interface ClaimCopy {
+  /** Current physical directory of this copy (real path when local). */
+  homePath: string;
+  homeRealPath: string;
+  /** True when the directory lives in SkillShelf's managed library. */
+  managed: boolean;
+  /** Original directory a managed copy was moved out of. */
+  originPath?: string;
+  /** Record in `localSkills` / `managedWorkspaceSkills` holding this copy. */
+  recordId?: string;
+  definition: SkillDefinition;
+  updatedAt: string;
+}
+
 interface Claim {
   id: string;
   name: string;
@@ -172,6 +189,7 @@ interface Claim {
   origin: 'remote' | 'local';
   /** `'global'` or the owning workspace id. */
   ownerScope: string;
+  /** Primary copy fields; mirrors `copies[0]` after normalization. */
   homePath: string;
   homeRealPath: string;
   definition: SkillDefinition;
@@ -180,6 +198,8 @@ interface Claim {
     record: RemoteSkillRecord;
     source?: RemoteSourceRecord;
   };
+  /** Every physical directory of this skill; the primary copy comes first after normalization. */
+  copies: ClaimCopy[];
   duplicates: Array<{ path: string; displayPath: string }>;
   status: SkillStatus;
   statusLabel: string;
@@ -216,9 +236,23 @@ interface UndoEntry {
 interface NativeUndoEntry {
   skillId: string;
   disabledAgentId: string;
+  /** Primary adopted copy (kept for messages and older callers). */
   originalHomePath: string;
   managedHomePath: string;
+  copies: Array<{
+    originalHomePath: string;
+    managedHomePath: string;
+    recordId: string;
+    recordKind: 'local' | 'workspace';
+  }>;
   createdAt: string;
+}
+
+interface AdoptedCopyInfo {
+  originPath: string;
+  originDisplayPath: string;
+  managedHomePath: string;
+  managedHomeDisplayPath: string;
 }
 
 const SCOPE_GLOBAL = 'global';
@@ -392,6 +426,116 @@ export class SkillshelfService {
   /** Managed library location reserved for a workspace-owned skill Home. */
   private managedWorkspaceHomePath(workspaceId: string, name: string): string {
     return path.join(this.libraryDir, 'workspaces', workspaceId, name);
+  }
+
+  /** Primary managed directory for a local (global-shelf) skill copy. */
+  private managedLocalHomePath(name: string): string {
+    return path.join(this.libraryDir, 'local', name);
+  }
+
+  /** Managed directory reserved for the primary copy of any local skill. */
+  private primaryManagedPath(ownerScope: string, name: string): string {
+    return ownerScope === SCOPE_GLOBAL
+      ? this.managedLocalHomePath(name)
+      : this.managedWorkspaceHomePath(ownerScope, name);
+  }
+
+  /** Readable, collision-free managed directory for an extra copy of a skill. */
+  private async pickManagedCopyPath(
+    ownerScope: string,
+    name: string,
+    originPath: string,
+    taken: string[],
+  ): Promise<string> {
+    const primary = this.primaryManagedPath(ownerScope, name);
+    const dir = path.dirname(primary);
+    const rootFolder = path.basename(path.dirname(path.dirname(originPath))).replace(/^\.+/, '');
+    const label = readableSegment(rootFolder.toLowerCase(), 'copy');
+    for (let index = 0; index < 1000; index += 1) {
+      const suffix = index === 0 ? label : `${label}-${index + 1}`;
+      const candidate = path.join(dir, `${name}--${suffix}`);
+      if (taken.some((item) => samePath(item, candidate))) continue;
+      if (!(await pathExists(candidate))) return candidate;
+    }
+    throw new AppError('CONFLICT', `受管库里没有可用的位置存放「${name}」的副本。`);
+  }
+
+  private makeClaimCopy(claim: Claim, overrides?: Partial<ClaimCopy>): ClaimCopy {
+    const definition = overrides?.definition ?? claim.definition;
+    return {
+      homePath: overrides?.homePath ?? claim.homePath,
+      homeRealPath: overrides?.homeRealPath ?? claim.homeRealPath,
+      managed: overrides?.managed ?? Boolean(claim.managed),
+      ...(overrides?.originPath ? { originPath: overrides.originPath } : {}),
+      ...(overrides?.recordId ? { recordId: overrides.recordId } : {}),
+      definition,
+      updatedAt: overrides?.updatedAt ?? claim.updatedAt,
+    };
+  }
+
+  private addClaimCopy(claim: Claim, copy: ClaimCopy): boolean {
+    if (
+      claim.copies.some(
+        (item) =>
+          samePath(item.homeRealPath, copy.homeRealPath) || Boolean(copy.recordId && item.recordId === copy.recordId),
+      )
+    ) {
+      return false;
+    }
+    claim.copies.push(copy);
+    return true;
+  }
+
+  private findClaimCopy(claim: Claim, target: string): ClaimCopy | undefined {
+    return claim.copies.find((copy) => samePath(copy.homePath, target) || samePath(copy.homeRealPath, target));
+  }
+
+  /**
+   * Keep the primary copy stable: a managed record whose id is the skill row id
+   * stays primary; otherwise the first in-place directory does.
+   */
+  private normalizeClaimCopies(claim: Claim): void {
+    if (claim.copies.length === 0) return;
+    const primary =
+      claim.copies.find((copy) => copy.recordId === claim.id) ??
+      claim.copies.find((copy) => !copy.managed) ??
+      claim.copies[0]!;
+    claim.copies = [primary, ...claim.copies.filter((copy) => copy !== primary)];
+    claim.homePath = primary.homePath;
+    claim.homeRealPath = primary.homeRealPath;
+    claim.description = primary.definition.description;
+    claim.definition = primary.definition;
+    claim.updatedAt = primary.updatedAt;
+    claim.managed = Boolean(claim.remote) || primary.managed;
+    if (claim.ownerScope !== SCOPE_GLOBAL && !claim.remote) {
+      if (primary.managed) claim.managedHome = true;
+      else delete claim.managedHome;
+    }
+  }
+
+  private copyView(copy: ClaimCopy): SkillCopyView {
+    return {
+      path: copy.homePath,
+      displayPath: this.display(copy.homePath),
+      managed: copy.managed,
+      ...(copy.originPath
+        ? { originPath: copy.originPath, originDisplayPath: this.display(copy.originPath) }
+        : {}),
+    };
+  }
+
+  /**
+   * Workspace skill row ids stay stable when the first copy moves into the
+   * library and another physical copy remains in the project.
+   */
+  private managedWorkspaceRowIds(): Map<string, string> {
+    const map = new Map<string, string>();
+    for (const record of this.state.managedWorkspaceSkills) {
+      const key = `${record.ownerScope}\u0000${record.name}`;
+      const rowId = record.skillId ?? record.id;
+      if (!map.has(key)) map.set(key, rowId);
+    }
+    return map;
   }
 
   private workspaceDisplay(workspace: WorkspaceRecord): Workspace {
@@ -769,8 +913,24 @@ export class SkillshelfService {
         return;
       }
       const existing = claims.get(definition.name);
+      let updatedAt = nowIso;
+      try {
+        const skillStat = await fs.stat(path.join(real, 'SKILL.md'));
+        updatedAt = skillStat.mtime.toISOString();
+      } catch {
+        // keep scan timestamp
+      }
       if (existing) {
-        if (samePath(existing.homeRealPath, real)) return;
+        if (existing.origin === 'local' && existing.ownerScope === SCOPE_GLOBAL) {
+          // Another real directory with the same local skill name: a further
+          // copy of the same skill row.
+          this.addClaimCopy(
+            existing,
+            this.makeClaimCopy(existing, { homePath: real, homeRealPath: real, managed: false, definition, updatedAt }),
+          );
+          return;
+        }
+        if (existing.copies.some((copy) => samePath(copy.homeRealPath, real))) return;
         if (!existing.duplicates.some((duplicate) => samePath(duplicate.path, real))) {
           existing.duplicates.push({ path: real, displayPath: this.display(real) });
         }
@@ -781,13 +941,6 @@ export class SkillshelfService {
           message: `与受管技能「${definition.name}」同名，此副本未被纳管，也不会被修改。`,
         });
         return;
-      }
-      let updatedAt = nowIso;
-      try {
-        const skillStat = await fs.stat(path.join(real, 'SKILL.md'));
-        updatedAt = skillStat.mtime.toISOString();
-      } catch {
-        // keep scan timestamp
       }
       const id = localSkillId(real);
       const claim: Claim = {
@@ -800,10 +953,12 @@ export class SkillshelfService {
         homeRealPath: real,
         definition,
         updatedAt,
+        copies: [],
         duplicates: [],
         status: 'ready',
         statusLabel: statusLabel('ready'),
       };
+      claim.copies.push(this.makeClaimCopy(claim, { managed: false }));
       claims.set(claim.name, claim);
       claimsById.set(claim.id, claim);
       void viaLink;
@@ -909,6 +1064,7 @@ export class SkillshelfService {
     };
 
     for (const claim of claims) {
+      const copies = claim.copies;
       const skillCells: Record<string, Record<string, EffectiveCell>> = {};
       effective[claim.id] = skillCells;
       for (const agent of adapters) {
@@ -944,8 +1100,14 @@ export class SkillshelfService {
                 presences.push({ ...base, kind: 'broken-link', detail: '链接目标不存在。' });
                 continue;
               }
-              if (samePath(real, claim.homeRealPath)) {
-                presences.push({ ...base, kind: 'projection', matchesHome: true });
+              const matchedCopy = copies.find((copy) => samePath(real, copy.homeRealPath));
+              if (matchedCopy) {
+                presences.push({
+                  ...base,
+                  kind: 'projection',
+                  matchesHome: true,
+                  matchedCopyPath: matchedCopy.homePath,
+                });
                 continue;
               }
               let targetStat;
@@ -980,8 +1142,16 @@ export class SkillshelfService {
                 });
               }
             } else if (entry.isDirectory) {
-              if (samePath(entry.path, claim.homeRealPath)) {
-                presences.push({ ...base, kind: 'native', matchesHome: true });
+              const matchedCopy = copies.find(
+                (copy) => samePath(entry.path, copy.homeRealPath) || samePath(entry.path, copy.homePath),
+              );
+              if (matchedCopy) {
+                presences.push({
+                  ...base,
+                  kind: 'native',
+                  matchesHome: true,
+                  matchedCopyPath: matchedCopy.homePath,
+                });
                 continue;
               }
               const inspection = await inspectDirectory(entry.path);
@@ -1032,25 +1202,10 @@ export class SkillshelfService {
               note = '技能本体直接位于该 Agent 的扫描根目录中（原生可见）。';
             }
           } else if (winner) {
-            if (
-              claim.ownerScope !== SCOPE_GLOBAL &&
-              scopeKey !== SCOPE_GLOBAL &&
-              winner.kind === 'unmanaged-skill' &&
-              winner.rootScope === 'workspace' &&
-              winner.workspaceId === claim.ownerScope
-            ) {
-              // A workspace in-place skill whose another Agent project root
-              // carries its own valid same-name copy: that Agent reads it.
-              visible = true;
-              status = 'available';
-              via = 'agent-copy';
-              note = `${agent.name} 直接读取项目里的同名技能 ${claim.name}（${winner.displayPath}），无需启用。SkillShelf 里的 ${claim.name}（${this.display(claim.homePath)}）是独立目录；若要让 ${agent.name} 改读 SkillShelf 里的 ${claim.name}，请先把 ${winner.displayPath} 改名或移走。`;
-            } else {
-              status = 'shadowed';
-              via = 'other';
-              shadowedBy = winner;
-              note = `${agent.name} 会先读取自己目录里的同名技能 ${claim.name}（${winner.displayPath}）。SkillShelf 里的 ${claim.name}（${this.display(claim.homePath)}）在 ${agent.name} 里不会生效。要让 SkillShelf 里的 ${claim.name} 生效，请先把 ${winner.displayPath} 改名或移走。`;
-            }
+            status = 'shadowed';
+            via = 'other';
+            shadowedBy = winner;
+            note = `${agent.name} 会先读取自己目录里的同名技能 ${claim.name}（${winner.displayPath}）。SkillShelf 里的 ${claim.name}（${this.display(claim.homePath)}）在 ${agent.name} 里不会生效。要让 SkillShelf 里的 ${claim.name} 生效，请先把 ${winner.displayPath} 改名或移走。`;
           } else {
             const relevant = relationViews.filter((view) =>
               scopeKey === SCOPE_GLOBAL
@@ -1371,8 +1526,9 @@ export class SkillshelfService {
     this.pendingStateDirty = false;
     const diagnostics: ScanDiagnostic[] = [];
     for (const entry of [...this.state.trash]) {
-      const stat = await fs.stat(entry.trashPath).catch(() => null);
-      if (!stat || !stat.isDirectory()) {
+      const trashPaths = [entry.trashPath, ...(entry.extraCopies?.map((item) => item.trashPath) ?? [])];
+      const stats = await Promise.all(trashPaths.map((item) => fs.stat(item).catch(() => null)));
+      if (stats.some((stat) => !stat || !stat.isDirectory())) {
         this.state.trash = this.state.trash.filter((item) => item.id !== entry.id);
         dirty.value = true;
       }
@@ -1427,12 +1583,14 @@ export class SkillshelfService {
         },
         updatedAt: record.updatedAt,
         remote: { record, source },
+        copies: [],
         duplicates: [],
         status: record.status,
         statusLabel: statusLabel(record.status),
         statusDetail: record.statusDetail,
         managed: true,
       };
+      claim.copies.push(this.makeClaimCopy(claim, { managed: true }));
       claims.set(claim.name, claim);
       claimsById.set(claim.id, claim);
     }
@@ -1476,9 +1634,10 @@ export class SkillshelfService {
         continue;
       }
       const definition = inspection.definition;
+      const rowId = localRecord.skillId ?? localRecord.id;
       const existing = claims.get(definition.name);
       if (existing) {
-        if (!samePath(existing.homeRealPath, real)) {
+        if (existing.origin === 'remote') {
           if (!existing.duplicates.some((duplicate) => samePath(duplicate.path, real))) {
             existing.duplicates.push({ path: real, displayPath: this.display(real) });
           }
@@ -1488,11 +1647,37 @@ export class SkillshelfService {
             code: 'duplicate-local',
             message: `与受管技能「${definition.name}」同名，此本地本体未被纳管。`,
           });
+          continue;
         }
+        if (existing.copies.some((copy) => samePath(copy.homeRealPath, real))) continue;
+        if (localRecord.skillId && (existing.id === localRecord.skillId || claimsById.get(localRecord.skillId) === existing)) {
+          this.addClaimCopy(
+            existing,
+            this.makeClaimCopy(existing, {
+              homePath: real,
+              homeRealPath: real,
+              managed: true,
+              definition,
+              updatedAt: localRecord.updatedAt,
+              recordId: localRecord.id,
+              originPath: localRecord.originPath,
+            }),
+          );
+          continue;
+        }
+        if (!existing.duplicates.some((duplicate) => samePath(duplicate.path, real))) {
+          existing.duplicates.push({ path: real, displayPath: this.display(real) });
+        }
+        this.addDiagnostic(diagnostics, {
+          path: real,
+          displayPath: this.display(real),
+          code: 'duplicate-local',
+          message: `与受管技能「${definition.name}」同名，此本地本体未被纳管。`,
+        });
         continue;
       }
       const claim: Claim = {
-        id: localRecord.id,
+        id: rowId,
         name: definition.name,
         description: definition.description,
         origin: 'local',
@@ -1501,11 +1686,21 @@ export class SkillshelfService {
         homeRealPath: real,
         definition,
         updatedAt: localRecord.updatedAt,
+        copies: [],
         duplicates: [],
         status: 'ready',
         statusLabel: statusLabel('ready'),
         managed: true,
       };
+      claim.copies.push(
+        this.makeClaimCopy(claim, {
+          managed: true,
+          definition,
+          updatedAt: localRecord.updatedAt,
+          recordId: localRecord.id,
+          originPath: localRecord.originPath,
+        }),
+      );
       claims.set(claim.name, claim);
       claimsById.set(claim.id, claim);
       this.ensureLocalSkillRecord(claim, nowIso);
@@ -1548,9 +1743,11 @@ export class SkillshelfService {
       const sortedEntries = [...entries.values()].sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of sortedEntries) {
         if (entry.isSymbolicLink || !entry.isDirectory) continue;
-        if (claims.has(entry.name)) continue;
         const real = await fs.realpath(entry.path).catch(() => path.resolve(entry.path));
         if (this.isIgnoredLocalPath(real)) continue;
+        const existing = claims.get(entry.name);
+        if (existing && existing.origin === 'remote') continue;
+        if (existing && existing.copies.some((copy) => samePath(copy.homeRealPath, real))) continue;
         const inspection = await this.inspectPlainDirectory(real);
         if (inspection.kind === 'not-directory') continue;
         if (inspection.kind === 'invalid' || !inspection.definition) {
@@ -1572,13 +1769,28 @@ export class SkillshelfService {
           });
           continue;
         }
-        if (claims.has(definition.name)) continue;
+        if (claims.has(definition.name) && !existing) continue;
         let updatedAt = nowIso;
         try {
           const skillStat = await fs.stat(path.join(real, 'SKILL.md'));
           updatedAt = skillStat.mtime.toISOString();
         } catch {
           // keep scan timestamp
+        }
+        if (existing) {
+          if (existing.ownerScope === SCOPE_GLOBAL && existing.origin === 'local') {
+            this.addClaimCopy(
+              existing,
+              this.makeClaimCopy(existing, {
+                homePath: real,
+                homeRealPath: real,
+                managed: false,
+                definition,
+                updatedAt,
+              }),
+            );
+          }
+          continue;
         }
         const id = localSkillId(real);
         const claim: Claim = {
@@ -1591,10 +1803,12 @@ export class SkillshelfService {
           homeRealPath: real,
           definition,
           updatedAt,
+          copies: [],
           duplicates: [],
           status: 'ready',
           statusLabel: statusLabel('ready'),
         };
+        claim.copies.push(this.makeClaimCopy(claim, { managed: false }));
         claims.set(claim.name, claim);
         claimsById.set(claim.id, claim);
       }
@@ -1603,6 +1817,7 @@ export class SkillshelfService {
     // 3b. Workspace roots are indexed read-only: a real skill directory stays
     // where it is and becomes a skill owned by that workspace. Nothing is moved,
     // copied into the library, or linked on registration.
+    const managedWorkspaceRowIds = this.managedWorkspaceRowIds();
     for (const occurrence of occurrences) {
       if (occurrence.scopeKey === SCOPE_GLOBAL) continue;
       const workspaceId = occurrence.scopeKey;
@@ -1614,18 +1829,30 @@ export class SkillshelfService {
         const real = await fs.realpath(entry.path).catch(() => path.resolve(entry.path));
         if (this.isIgnoredLocalPath(real)) continue;
         // Another Agent root in the same project may legitimately carry its
-        // own copy of the same skill name; keep the first as the workspace Home
-        // and list the other valid copy as an unmanaged duplicate.
+        // own copy of the same skill name; every valid directory is a real copy
+        // of the same skill row.
         if (ownerClaims.has(entry.name)) {
           const owner = ownerClaims.get(entry.name)!;
-          const copyReal = await fs.realpath(entry.path).catch(() => path.resolve(entry.path));
-          if (!this.isIgnoredLocalPath(copyReal) && !samePath(copyReal, owner.homeRealPath)) {
-            const inspection = await this.inspectPlainDirectory(copyReal);
-            if (inspection.kind === 'skill' && inspection.definition?.name === entry.name) {
-              if (!owner.duplicates.some((duplicate) => samePath(duplicate.path, copyReal))) {
-                owner.duplicates.push({ path: copyReal, displayPath: this.display(copyReal) });
-              }
+          if (owner.copies.some((copy) => samePath(copy.homeRealPath, real))) continue;
+          const inspection = await this.inspectPlainDirectory(real);
+          if (inspection.kind === 'skill' && inspection.definition?.name === entry.name) {
+            let updatedAt = nowIso;
+            try {
+              const stat = await fs.stat(path.join(real, 'SKILL.md'));
+              updatedAt = stat.mtime.toISOString();
+            } catch {
+              // keep scan timestamp
             }
+            this.addClaimCopy(
+              owner,
+              this.makeClaimCopy(owner, {
+                homePath: real,
+                homeRealPath: real,
+                managed: false,
+                definition: inspection.definition,
+                updatedAt,
+              }),
+            );
           }
           continue;
         }
@@ -1657,7 +1884,8 @@ export class SkillshelfService {
         } catch {
           // keep scan timestamp
         }
-        const id = workspaceSkillId(workspaceId, real);
+        const rowId = managedWorkspaceRowIds.get(`${workspaceId}\u0000${definition.name}`);
+        const id = rowId ?? workspaceSkillId(workspaceId, real);
         const claim: Claim = {
           id,
           name: definition.name,
@@ -1668,10 +1896,12 @@ export class SkillshelfService {
           homeRealPath: real,
           definition,
           updatedAt,
+          copies: [],
           duplicates: [],
           status: 'ready',
           statusLabel: statusLabel('ready'),
         };
+        claim.copies.push(this.makeClaimCopy(claim, { managed: false }));
         ownerClaims.set(claim.name, claim);
         claimsById.set(claim.id, claim);
       }
@@ -1737,20 +1967,6 @@ export class SkillshelfService {
       }
       const ownerClaims = workspaceClaimsFor(workspace.id);
       const existing = ownerClaims.get(record.name);
-      if (existing) {
-        if (!samePath(existing.homeRealPath, real)) {
-          if (!existing.duplicates.some((duplicate) => samePath(duplicate.path, real))) {
-            existing.duplicates.push({ path: real, displayPath: this.display(real) });
-          }
-          this.addDiagnostic(diagnostics, {
-            path: real,
-            displayPath: this.display(real),
-            code: 'duplicate-local',
-            message: `项目目录中已存在同名技能「${record.name}」，受管本体暂未纳入。`,
-          });
-        }
-        continue;
-      }
       let updatedAt = record.updatedAt;
       try {
         const skillStat = await fs.stat(path.join(real, 'SKILL.md'));
@@ -1758,8 +1974,28 @@ export class SkillshelfService {
       } catch {
         // keep record timestamp
       }
+      if (existing) {
+        if (record.id !== existing.id && record.skillId !== existing.id) {
+          record.skillId = existing.id;
+          dirty.value = true;
+        }
+        this.addClaimCopy(
+          existing,
+          this.makeClaimCopy(existing, {
+            homePath: real,
+            homeRealPath: real,
+            managed: true,
+            originPath: record.originPath,
+            recordId: record.id,
+            definition,
+            updatedAt,
+          }),
+        );
+        continue;
+      }
+      const rowId = record.skillId ?? record.id;
       const claim: Claim = {
-        id: record.id,
+        id: rowId,
         name: definition.name,
         description: definition.description,
         origin: 'local',
@@ -1768,14 +2004,30 @@ export class SkillshelfService {
         homeRealPath: real,
         definition,
         updatedAt,
+        copies: [],
         duplicates: [],
         status: 'ready',
         statusLabel: statusLabel('ready'),
         managedHome: true,
         managed: true,
       };
+      claim.copies.push(
+        this.makeClaimCopy(claim, {
+          homePath: real,
+          homeRealPath: real,
+          managed: true,
+          originPath: record.originPath,
+          recordId: record.id,
+          definition,
+          updatedAt,
+        }),
+      );
       ownerClaims.set(claim.name, claim);
       claimsById.set(claim.id, claim);
+    }
+
+    for (const claim of claimsById.values()) {
+      this.normalizeClaimCopies(claim);
     }
 
     // 4. Respect pre-existing links in Agent roots: adopt them as projections
@@ -1813,7 +2065,9 @@ export class SkillshelfService {
         // skill in the scope where the link sits, regardless of which shelf
         // owns the skill (a global-shelf skill can be enabled in a workspace
         // and a workspace skill can be enabled globally).
-        const homeOwner = [...claimsById.values()].find((item) => samePath(item.homeRealPath, real));
+        const homeOwner = [...claimsById.values()].find((item) =>
+          item.copies.some((copy) => samePath(copy.homeRealPath, real)),
+        );
         if (homeOwner) {
           if (
             this.addActivationTarget({
@@ -1835,7 +2089,7 @@ export class SkillshelfService {
         const globalExisting = claims.get(definition.name);
         const ownerExisting = ownerClaims?.get(definition.name);
         if (ownerExisting) {
-          if (samePath(ownerExisting.homeRealPath, real)) {
+          if (this.findClaimCopy(ownerExisting, real)) {
             if (
               this.addActivationTarget({
                 skillId: ownerExisting.id,
@@ -1879,7 +2133,8 @@ export class SkillshelfService {
           continue;
         }
         if (inWorkspace && ownerClaims) {
-          const id = workspaceSkillId(occurrence.scopeKey, real);
+          const rowId = managedWorkspaceRowIds.get(`${occurrence.scopeKey}\u0000${definition.name}`);
+          const id = rowId ?? workspaceSkillId(occurrence.scopeKey, real);
           const claim: Claim = {
             id,
             name: definition.name,
@@ -1890,10 +2145,12 @@ export class SkillshelfService {
             homeRealPath: real,
             definition,
             updatedAt: nowIso,
+            copies: [],
             duplicates: [],
             status: 'ready',
             statusLabel: statusLabel('ready'),
           };
+          claim.copies.push(this.makeClaimCopy(claim, { managed: false }));
           ownerClaims.set(claim.name, claim);
           claimsById.set(claim.id, claim);
           this.addActivationTarget({
@@ -1920,11 +2177,13 @@ export class SkillshelfService {
           homeRealPath: real,
           definition,
           updatedAt: nowIso,
+          copies: [],
           duplicates: [],
           status: 'ready',
           statusLabel: statusLabel('ready'),
           managed: true,
         };
+        claim.copies.push(this.makeClaimCopy(claim, { managed: true }));
         claims.set(claim.name, claim);
         claimsById.set(claim.id, claim);
         this.ensureLocalSkillRecord(claim, nowIso, 'global');
@@ -1986,7 +2245,10 @@ export class SkillshelfService {
       const keptTargets: typeof record.targets = [];
       let active = 0;
       for (const target of record.targets) {
-        const status = await classifyLinkTarget(target.path, claim.homePath);
+        const status = await classifyLinkTarget(
+          target.path,
+          claim.copies.map((copy) => copy.homePath),
+        );
         if (status.status === 'missing') {
           // The projection is gone. Drop it from the record; remove our own
           // dangling link if one is left behind, never other files.
@@ -2170,6 +2432,7 @@ export class SkillshelfService {
           ...(claim.statusDetail ? { statusDetail: claim.statusDetail } : {}),
           updatedAt: claim.updatedAt,
           invocation: claim.definition.invocation,
+          copies: claim.copies.map((copy) => this.copyView(copy)),
           duplicates: [...claim.duplicates].sort((a, b) => a.path.localeCompare(b.path)),
         } satisfies SkillView;
       })
@@ -2223,6 +2486,16 @@ export class SkillshelfService {
           trashPath: entry.trashPath,
           trashDisplayPath: this.display(entry.trashPath),
           removedAt: entry.removedAt,
+          ...(entry.extraCopies && entry.extraCopies.length > 0
+            ? {
+                extraCopies: entry.extraCopies.map((copy) => ({
+                  originalHomePath: copy.originalHomePath,
+                  originalHomeDisplayPath: this.display(copy.originalHomePath),
+                  trashPath: copy.trashPath,
+                  trashDisplayPath: this.display(copy.trashPath),
+                })),
+              }
+            : {}),
         };
       })
       .sort((a, b) => dateSortDesc(a.removedAt, b.removedAt) || a.name.localeCompare(b.name));
@@ -2305,13 +2578,38 @@ export class SkillshelfService {
     );
   }
 
+  private skillHomePaths(skill: SkillView): string[] {
+    return skill.copies.length > 0 ? skill.copies.map((copy) => copy.path) : [skill.homePath];
+  }
+
+  /**
+   * Copy a new projection should link to: the copy that came from (or still
+   * lives in) one of this Agent's roots for the scope, else the primary copy.
+   */
+  private targetCopyForEnable(skill: SkillView, agent: AgentRuntime, scopeKey: string): SkillCopyView {
+    const copies: SkillCopyView[] =
+      skill.copies.length > 0
+        ? skill.copies
+        : [{ path: skill.homePath, displayPath: skill.homeDisplayPath, managed: skill.placement === 'managed' }];
+    for (const root of getRootsForContext(agent, scopeKey, this.state.workspaces)) {
+      const target = path.join(root.rootPath, skill.name);
+      const match = copies.find(
+        (copy) => samePath(copy.path, target) || (copy.originPath ? samePath(copy.originPath, target) : false),
+      );
+      if (match) return match;
+    }
+    return copies[0]!;
+  }
+
   private async enableRelation(
     skill: SkillView,
     agent: AgentRuntime,
     scopeKey: string,
   ): Promise<{ changed: boolean; blockedMessage?: string }> {
     const nowIso = isoNow(this.now);
-    const homeStat = await fs.stat(skill.homePath).catch(() => null);
+    const home = this.targetCopyForEnable(skill, agent, scopeKey).path;
+    const homes = this.skillHomePaths(skill);
+    const homeStat = await fs.stat(home).catch(() => null);
     if (!homeStat || !homeStat.isDirectory()) {
       throw new AppError('NOT_FOUND', '技能本体目录不存在，无法创建投影。请先刷新技能状态或采用上游版本。');
     }
@@ -2331,7 +2629,7 @@ export class SkillshelfService {
         if (!root) throw new AppError('VALIDATION', '找不到物化根目录的适配器声明。');
         const targetPath = path.join(primary.rootPath, skill.name);
         await ensureDir(primary.rootPath);
-        await createDirectoryLink(skill.homePath, targetPath, this.platform);
+        await createDirectoryLink(home, targetPath, this.platform);
         this.addActivationTarget({
           skillId: skill.id,
           skillName: skill.name,
@@ -2345,14 +2643,14 @@ export class SkillshelfService {
         changed = true;
       }
       for (const target of existing.targets) {
-        const state = await classifyLinkTarget(target.path, skill.homePath);
+        const state = await classifyLinkTarget(target.path, homes);
         if (state.status === 'active') continue;
         if (state.status === 'blocked') {
           blockedMessages.push(`${this.display(target.path)}：${state.message}`);
           continue;
         }
         try {
-          await createDirectoryLink(skill.homePath, target.path, this.platform);
+          await createDirectoryLink(home, target.path, this.platform);
           target.createdBy = 'app';
           changed = true;
         } catch (error) {
@@ -2371,7 +2669,7 @@ export class SkillshelfService {
     const existingEntry = await fs.lstat(targetPath).catch(() => null);
     if (existingEntry) {
       if (existingEntry.isSymbolicLink()) {
-        const linkState = await classifyLinkTarget(targetPath, skill.homePath);
+        const linkState = await classifyLinkTarget(targetPath, homes);
         if (linkState.status === 'active') {
           const root = this.rootRuntimeFor(agent, scopeKey, primary.rootPath);
           if (!root) throw new AppError('VALIDATION', '找不到物化根目录的适配器声明。');
@@ -2390,7 +2688,7 @@ export class SkillshelfService {
           return { changed };
         }
         const targetLabel = this.display(targetPath);
-        const skillLabel = `${skill.name}（${this.display(skill.homePath)}）`;
+        const skillLabel = `${skill.name}（${this.display(home)}）`;
         if (skill.ownerScope !== SCOPE_GLOBAL) {
           const copy = await this.inspectLinkedDirectory(targetPath);
           if (copy.kind === 'skill' && copy.definition?.name === skill.name) {
@@ -2406,7 +2704,7 @@ export class SkillshelfService {
         this.markActivationBlocked({ skill, agent, scopeKey, detail, nowIso, acknowledge: true });
         return { changed: false, blockedMessage: detail };
       }
-      if (existingEntry.isDirectory() && samePath(targetPath, skill.homePath)) {
+      if (existingEntry.isDirectory() && homes.some((item) => samePath(targetPath, item))) {
         throw new AppError('VALIDATION', '技能本体直接位于该 Agent 根目录中，无需也无法再创建投影。');
       }
       if (existingEntry.isDirectory() && skill.ownerScope !== SCOPE_GLOBAL) {
@@ -2414,13 +2712,13 @@ export class SkillshelfService {
         if (copy.kind === 'skill' && copy.definition?.name === skill.name) {
           return {
             changed: false,
-            blockedMessage: `${this.display(targetPath)} 里已有一份同名的 ${skill.name} 文件夹，${agent.name} 会直接读取它，无需启用。若要改读 SkillShelf 里的 ${skill.name}（${this.display(skill.homePath)}），请先把 ${this.display(targetPath)} 改名或移走。`,
+            blockedMessage: `${this.display(targetPath)} 里已有一份同名的 ${skill.name} 文件夹，${agent.name} 会直接读取它，无需启用。若要改读 SkillShelf 里的 ${skill.name}（${this.display(home)}），请先把 ${this.display(targetPath)} 改名或移走。`,
           };
         }
       }
       const detail = existingEntry.isDirectory()
-        ? `${this.display(targetPath)} 里已有一份同名的 ${skill.name} 文件夹，SkillShelf 没有覆盖它。要让 SkillShelf 里的 ${skill.name}（${this.display(skill.homePath)}）在 ${agent.name} 生效，请先把 ${this.display(targetPath)} 这个文件夹改名或移走。`
-        : `${this.display(targetPath)} 被另一个文件占用，SkillShelf 没有覆盖它。要让 SkillShelf 里的 ${skill.name}（${this.display(skill.homePath)}）在 ${agent.name} 生效，请先移走 ${this.display(targetPath)} 这个文件。`;
+        ? `${this.display(targetPath)} 里已有一份同名的 ${skill.name} 文件夹，SkillShelf 没有覆盖它。要让 SkillShelf 里的 ${skill.name}（${this.display(home)}）在 ${agent.name} 生效，请先把 ${this.display(targetPath)} 这个文件夹改名或移走。`
+        : `${this.display(targetPath)} 被另一个文件占用，SkillShelf 没有覆盖它。要让 SkillShelf 里的 ${skill.name}（${this.display(home)}）在 ${agent.name} 生效，请先移走 ${this.display(targetPath)} 这个文件。`;
       this.markActivationBlocked({ skill, agent, scopeKey, detail, nowIso, acknowledge: true });
       return { changed: false, blockedMessage: detail };
     }
@@ -2429,7 +2727,7 @@ export class SkillshelfService {
     if (!root) throw new AppError('VALIDATION', '找不到物化根目录的适配器声明。');
     try {
       await ensureDir(primary.rootPath);
-      await createDirectoryLink(skill.homePath, targetPath, this.platform);
+      await createDirectoryLink(home, targetPath, this.platform);
     } catch (error) {
       const detail = `${this.display(targetPath)}：${errorMessage(error)}`;
       this.markActivationBlocked({ skill, agent, scopeKey, detail, nowIso, acknowledge: true });
@@ -2464,15 +2762,20 @@ export class SkillshelfService {
     const existing = this.state.activations.find(
       (item) => item.skillId === skill.id && item.agentId === agent.id && item.scopeKey === scopeKey,
     );
-    const homeReal = await fs.realpath(skill.homePath).catch(() => path.resolve(skill.homePath));
+    const homes = this.skillHomePaths(skill);
+    const homeReals = await Promise.all(
+      homes.map(async (home) => fs.realpath(home).catch(() => path.resolve(home))),
+    );
+    const isAnyHomePath = (candidate: string): boolean =>
+      homes.some((home) => samePath(candidate, home)) || homeReals.some((real) => samePath(candidate, real));
 
-    // If the Home itself lives directly inside a root, it is native visibility
-    // and cannot be turned off without touching the Home; refuse explicitly.
+    // If a skill directory lives directly inside a root, it is native visibility
+    // and cannot be turned off without touching the directory; refuse explicitly.
     for (const root of roots) {
       const candidate = path.join(root.rootPath, skill.name);
       const stat = await fs.lstat(candidate).catch(() => null);
       if (!stat) continue;
-      if (!stat.isSymbolicLink() && stat.isDirectory() && samePath(candidate, homeReal)) {
+      if (!stat.isSymbolicLink() && stat.isDirectory() && isAnyHomePath(candidate)) {
         throw new AppError(
           'CONFLICT',
           `技能本体直接位于 ${agent.name} 的扫描目录中，无法仅通过移除投影停用；请在检查器激活矩阵中点击该格，托管本体后停用。`,
@@ -2497,7 +2800,7 @@ export class SkillshelfService {
         continue;
       }
       if (!stat.isSymbolicLink()) {
-        if (stat.isDirectory() && samePath(candidate, homeReal)) {
+        if (stat.isDirectory() && isAnyHomePath(candidate)) {
           throw new AppError('CONFLICT', '目标位置是技能本体实体目录，无法停用。');
         }
         leftover.push(this.display(candidate));
@@ -2509,7 +2812,7 @@ export class SkillshelfService {
       } catch {
         resolved = null;
       }
-      if (resolved && !samePath(resolved, homeReal)) {
+      if (resolved && !isAnyHomePath(resolved)) {
         leftover.push(this.display(candidate));
         continue;
       }
@@ -2591,14 +2894,11 @@ export class SkillshelfService {
       );
       if (input.enabled && !existingRelation) {
         const eff = snapshotBefore.effective[skill.id]?.[agent.id]?.[scopeKey];
-        if (eff?.visible && eff.status === 'available' && (eff.via === 'native' || eff.via === 'agent-copy')) {
+        if (eff?.visible && eff.status === 'available' && eff.via === 'native') {
           return {
             verified: true,
             outcome: 'active',
-            message:
-              eff.via === 'native'
-                ? `「${skill.name}」已经在 ${agent.name} · ${this.scopeLabel(scopeKey)} 原位可见，无需再启用。`
-                : `${agent.name} 在「${this.scopeLabel(scopeKey)}」已有同名技能可直接使用，无需再启用。`,
+            message: `「${skill.name}」已经在 ${agent.name} · ${this.scopeLabel(scopeKey)} 原位可见，无需再启用。`,
             snapshot: snapshotBefore,
           };
         }
@@ -2823,12 +3123,12 @@ export class SkillshelfService {
     );
   }
 
-  /** Symlinks in Agent roots that currently resolve to the given Home. */
+  /** Symlinks in Agent roots that currently resolve to the given Home copy. */
   private async projectionLinksForHome(
     skillId: string,
     homeReal: string,
-  ): Promise<Array<{ path: string; agentId: string; agentName: string }>> {
-    const links: Array<{ path: string; agentId: string; agentName: string }> = [];
+  ): Promise<Array<{ path: string; agentId: string; agentName: string; scopeKey: string }>> {
+    const links: Array<{ path: string; agentId: string; agentName: string; scopeKey: string }> = [];
     const seen = new Set<string>();
     for (const record of this.state.activations) {
       if (record.skillId !== skillId) continue;
@@ -2840,7 +3140,12 @@ export class SkillshelfService {
         if (!stat || !stat.isSymbolicLink()) continue;
         const resolved = await fs.realpath(target.path).catch(() => null);
         if (!resolved || !samePath(resolved, homeReal)) continue;
-        links.push({ path: target.path, agentId: record.agentId, agentName: this.agentName(record.agentId) });
+        links.push({
+          path: target.path,
+          agentId: record.agentId,
+          agentName: this.agentName(record.agentId),
+          scopeKey: record.scopeKey,
+        });
       }
     }
     return links;
@@ -2880,7 +3185,14 @@ export class SkillshelfService {
         throw new AppError('VALIDATION', `尚未探测到 ${agent.name} 的根目录，无法作为目标使用。`);
       }
       const cell = snapshotBefore.effective[skill.id]?.[agent.id]?.[workspace.id];
-      if (!cell || !cell.visible || cell.status !== 'available' || cell.via !== 'native' || !cell.winner?.matchesHome) {
+      if (
+        !cell ||
+        !cell.visible ||
+        cell.status !== 'available' ||
+        cell.via !== 'native' ||
+        !cell.winner?.matchesHome ||
+        (cell.winner.matchedCopyPath && !samePath(cell.winner.matchedCopyPath, skill.homePath))
+      ) {
         throw new AppError('CONFLICT', '该技能现在不是原生可见，可能已被改动；请重新检查后再试。');
       }
       const homeReal = await fs.realpath(skill.homePath).catch(() => null);
@@ -2978,6 +3290,9 @@ export class SkillshelfService {
           disabledAgentId: agent.id,
           originalHomePath: homeReal,
           managedHomePath: managedReal,
+          copies: [
+            { originalHomePath: homeReal, managedHomePath: managedReal, recordId: skill.id, recordKind: 'workspace' },
+          ],
           createdAt: nowIso,
         });
         while (this.nativeUndoEntries.size > MAX_UNDO_ENTRIES) {
@@ -2996,15 +3311,24 @@ export class SkillshelfService {
         originDisplayPath: this.display(homeReal),
         managedHomePath: managedReal,
         managedHomeDisplayPath: this.display(managedReal),
+        adoptedCopies: [
+          {
+            originPath: homeReal,
+            originDisplayPath: this.display(homeReal),
+            managedHomePath: managedReal,
+            managedHomeDisplayPath: this.display(managedReal),
+          },
+        ],
         movedProjections,
+        stoppedAgents: [{ agentId: agent.id, agentName: agent.name }],
       };
     });
   }
 
   /**
-   * Take an in-place skill under management. Moving its Home into the managed
-   * library makes all visibility link-based; with `disableAgentId`, that
-   * Agent's native visibility is turned off at the same time.
+   * Take an in-place copy under management. Moving the directory the clicked
+   * Agent reads into the managed library makes its visibility link-based; any
+   * other Agent that reads the same directory loses native visibility too.
    */
   async adoptSkill(input: AdoptSkillRequest): Promise<AdoptSkillResult> {
     this.assertInitialized();
@@ -3019,7 +3343,16 @@ export class SkillshelfService {
     if (!snapshotBefore) throw new AppError('INTERNAL', '技能服务尚未就绪。');
     const skill = snapshotBefore.skills.find((item) => item.id === skillId);
     if (!skill) throw new AppError('NOT_FOUND', '技能已不在库存中，请刷新后重试。');
-    if (skill.placement === 'managed') {
+    const ownerScope = skill.ownerScope;
+    if (ownerScope !== SCOPE_GLOBAL && !this.state.workspaces.some((workspace) => workspace.id === ownerScope)) {
+      throw new AppError('NOT_FOUND', '技能所属工作区不存在，无法纳入管理。');
+    }
+    const copyViews: SkillCopyView[] =
+      skill.copies.length > 0
+        ? skill.copies
+        : [{ path: skill.homePath, displayPath: skill.homeDisplayPath, managed: skill.placement === 'managed' }];
+    const inPlaceViews = copyViews.filter((copy) => !copy.managed);
+    if (inPlaceViews.length === 0) {
       return {
         verified: true,
         outcome: disableAgentId ? 'inactive' : 'active',
@@ -3029,126 +3362,295 @@ export class SkillshelfService {
         originDisplayPath: skill.homeDisplayPath,
         managedHomePath: skill.homePath,
         managedHomeDisplayPath: skill.homeDisplayPath,
+        adoptedCopies: [],
         movedProjections: [],
+        stoppedAgents: [],
       };
     }
-    const ownerScope = skill.ownerScope;
-    if (ownerScope !== SCOPE_GLOBAL && !this.state.workspaces.some((workspace) => workspace.id === ownerScope)) {
-      throw new AppError('NOT_FOUND', '技能所属工作区不存在，无法纳入管理。');
-    }
-    const homeReal = await fs.realpath(skill.homePath).catch(() => null);
-    if (!homeReal) throw new AppError('NOT_FOUND', '技能本体目录不存在，无法纳入管理。');
-    const homeStat = await fs.lstat(homeReal).catch(() => null);
-    if (!homeStat || !homeStat.isDirectory()) {
-      throw new AppError('CONFLICT', '技能本体已不是实体目录，无法纳入管理；请重新检查后再试。');
-    }
-    const workspaceOwned = ownerScope !== SCOPE_GLOBAL;
-    const targetHome = workspaceOwned
-      ? this.managedWorkspaceHomePath(ownerScope, skill.name)
-      : path.join(this.libraryDir, 'local', skill.name);
-    if (!isSameOrInside(this.libraryDir, targetHome)) {
-      throw new AppError('VALIDATION', '受管位置不合法。');
-    }
-    if (await pathExists(targetHome)) {
-      throw new AppError(
-        'CONFLICT',
-        `受管库里已有同名目录 ${this.display(targetHome)}，无法纳入；请先移走它后重新检查。`,
-      );
-    }
-    const projectionLinks = await this.projectionLinksForHome(skill.id, homeReal);
-    const disabledPaths = new Set<string>();
+
+    const stoppedAgentIds: string[] = [];
+    let chosenCopies: SkillCopyView[] = [];
     if (disableAgentId) {
-      for (const relation of this.state.activations) {
-        if (relation.skillId !== skill.id || relation.agentId !== disableAgentId) continue;
-        for (const target of relation.targets) disabledPaths.add(pathKey(target.path));
+      const agent = findAdapter(this.adapters, disableAgentId);
+      if (!agent) throw new AppError('NOT_FOUND', '找不到目标 Agent。');
+      if (!isAgentTargetable(agent)) {
+        throw new AppError('VALIDATION', `尚未探测到 ${agent.name} 的根目录，无法作为目标使用。`);
       }
+      const cell = snapshotBefore.effective[skill.id]?.[agent.id]?.[ownerScope];
+      if (!cell || !cell.visible || cell.status !== 'available' || cell.via !== 'native') {
+        throw new AppError('CONFLICT', '该技能现在不是原位可见，可能已被改动；请重新检查后再试。');
+      }
+      const nativePaths = new Set<string>();
+      for (const presence of cell.presences) {
+        if (presence.kind === 'native' && presence.matchesHome && presence.matchedCopyPath) {
+          nativePaths.add(presence.matchedCopyPath);
+        }
+      }
+      if (cell.winner?.matchedCopyPath) nativePaths.add(cell.winner.matchedCopyPath);
+      chosenCopies = inPlaceViews.filter((copy) => [...nativePaths].some((item) => samePath(item, copy.path)));
+      if (chosenCopies.length === 0) {
+        throw new AppError('CONFLICT', '该 Agent 现在不是原位可见，可能已被改动；请重新检查后再试。');
+      }
+
+      // Agents that lose native visibility: the clicked one, plus any other
+      // Agent whose only direct access is one of the directories being moved
+      // and that has no active projection keeping it enabled.
+      stoppedAgentIds.push(agent.id);
+      const adoptedPaths = chosenCopies.map((copy) => copy.path);
+      for (const other of this.adapters) {
+        if (other.id === agent.id) continue;
+        const otherCell = snapshotBefore.effective[skill.id]?.[other.id]?.[ownerScope];
+        if (!otherCell?.visible || otherCell.via !== 'native') continue;
+        const otherNative = new Set<string>();
+        for (const presence of otherCell.presences) {
+          if (presence.kind === 'native' && presence.matchesHome && presence.matchedCopyPath) {
+            otherNative.add(presence.matchedCopyPath);
+          }
+        }
+        if (otherCell.winner?.matchedCopyPath) otherNative.add(otherCell.winner.matchedCopyPath);
+        if (otherNative.size === 0) continue;
+        if (![...otherNative].every((item) => adoptedPaths.some((adopted) => samePath(adopted, item)))) continue;
+        const relation = snapshotBefore.activations.find(
+          (item) => item.skillId === skill.id && item.agentId === other.id && item.scopeKey === ownerScope,
+        );
+        if (relation && (relation.status === 'active' || relation.status === 'partial')) continue;
+        stoppedAgentIds.push(other.id);
+      }
+    } else {
+      const primary = copyViews[0]!;
+      if (primary.managed) {
+        return {
+          verified: true,
+          outcome: 'active',
+          message: `「${skill.name}」已经在管理中。`,
+          snapshot: snapshotBefore,
+          originPath: primary.path,
+          originDisplayPath: primary.displayPath,
+          managedHomePath: primary.path,
+          managedHomeDisplayPath: primary.displayPath,
+          adoptedCopies: [],
+          movedProjections: [],
+          stoppedAgents: [],
+        };
+      }
+      chosenCopies = [primary];
     }
-    const linksToMove = projectionLinks.filter((link) => !disabledPaths.has(pathKey(link.path)));
-    await relocateSkillHome({ sourceDir: homeReal, targetDir: targetHome });
-    const managedReal = await fs.realpath(targetHome).catch(() => targetHome);
-    try {
-      for (const link of linksToMove) {
-        await removeDirectoryLink(link.path);
-        await createDirectoryLink(managedReal, link.path, this.platform);
+
+    const workspaceOwned = ownerScope !== SCOPE_GLOBAL;
+    interface AdoptPlan {
+      copy: SkillCopyView;
+      isPrimary: boolean;
+      sourceReal: string;
+      targetHome: string;
+      targetReal?: string;
+      definition: SkillDefinition;
+      linksToMove: Array<{ path: string; agentId: string; agentName: string; scopeKey: string }>;
+      linksToRemove: Array<{ path: string; agentId: string; agentName: string; scopeKey: string }>;
+    }
+    const plans: AdoptPlan[] = [];
+    const taken: string[] = [];
+    for (const copy of chosenCopies) {
+      const sourceReal = await fs.realpath(copy.path).catch(() => null);
+      if (!sourceReal) throw new AppError('NOT_FOUND', '技能本体目录不存在，无法纳入管理。');
+      const sourceStat = await fs.lstat(sourceReal).catch(() => null);
+      if (!sourceStat || !sourceStat.isDirectory() || sourceStat.isSymbolicLink()) {
+        throw new AppError('CONFLICT', '技能本体已不是实体目录，无法纳入管理；请重新检查后再试。');
       }
-      for (const link of projectionLinks) {
-        if (!disabledPaths.has(pathKey(link.path))) continue;
-        const stat = await fs.lstat(link.path).catch(() => null);
-        if (stat?.isSymbolicLink()) await removeDirectoryLink(link.path);
+      const inspection = await this.inspectPlainDirectory(sourceReal);
+      if (inspection.kind !== 'skill' || !inspection.definition || inspection.definition.name !== skill.name) {
+        throw new AppError('CONFLICT', '技能本体已不是合法技能，无法纳入管理；请重新检查后再试。');
+      }
+      const isPrimary = samePath(copy.path, copyViews[0]!.path);
+      const targetHome = isPrimary
+        ? this.primaryManagedPath(ownerScope, skill.name)
+        : await this.pickManagedCopyPath(ownerScope, skill.name, copy.originPath ?? sourceReal, taken);
+      taken.push(targetHome);
+      if (!isSameOrInside(this.libraryDir, targetHome)) {
+        throw new AppError('VALIDATION', '受管位置不合法。');
+      }
+      if (await pathExists(targetHome)) {
+        throw new AppError(
+          'CONFLICT',
+          `受管库里已有同名目录 ${this.display(targetHome)}，无法纳入；请先移走它后重新检查。`,
+        );
+      }
+      const links = await this.projectionLinksForHome(skill.id, sourceReal);
+      const linksToRemove = links.filter(
+        (link) => disableAgentId && link.agentId === disableAgentId && link.scopeKey === ownerScope,
+      );
+      const linksToMove = links.filter((link) => !linksToRemove.includes(link));
+      plans.push({
+        copy,
+        isPrimary,
+        sourceReal,
+        targetHome,
+        definition: inspection.definition,
+        linksToMove,
+        linksToRemove,
+      });
+    }
+
+    const movedPlans: AdoptPlan[] = [];
+    try {
+      for (const plan of plans) {
+        await relocateSkillHome({ sourceDir: plan.sourceReal, targetDir: plan.targetHome });
+        movedPlans.push(plan);
       }
     } catch (error) {
-      for (const link of projectionLinks) {
-        try {
+      for (const plan of [...movedPlans].reverse()) {
+        await relocateSkillHome({ sourceDir: plan.targetHome, targetDir: plan.sourceReal }).catch(() => undefined);
+      }
+      throw new AppError('FS_ERROR', `纳入管理未完成，已恢复原目录：${errorMessage(error)}`);
+    }
+    for (const plan of plans) {
+      plan.targetReal = await fs.realpath(plan.targetHome).catch(() => plan.targetHome);
+    }
+    const touchedLinks: Array<{ path: string; sourceReal: string }> = [];
+    try {
+      for (const plan of plans) {
+        for (const link of plan.linksToRemove) {
           const stat = await fs.lstat(link.path).catch(() => null);
-          if (stat?.isSymbolicLink()) await removeDirectoryLink(link.path);
-        } catch {
-          // best effort; recreated once the Home is back
+          if (stat?.isSymbolicLink()) {
+            await removeDirectoryLink(link.path);
+            touchedLinks.push({ path: link.path, sourceReal: plan.sourceReal });
+          }
+        }
+        for (const link of plan.linksToMove) {
+          await removeDirectoryLink(link.path);
+          await createDirectoryLink(plan.targetReal!, link.path, this.platform);
+          touchedLinks.push({ path: link.path, sourceReal: plan.sourceReal });
         }
       }
-      try {
-        await relocateSkillHome({ sourceDir: managedReal, targetDir: homeReal });
-        for (const link of projectionLinks) {
-          await createDirectoryLink(homeReal, link.path, this.platform).catch(() => undefined);
+    } catch (error) {
+      for (const item of touchedLinks) {
+        try {
+          const stat = await fs.lstat(item.path).catch(() => null);
+          if (stat?.isSymbolicLink()) await removeDirectoryLink(item.path);
+        } catch {
+          // best effort; recreated once the copy is back
         }
-      } catch (rollbackError) {
-        throw new AppError(
-          'FS_ERROR',
-          `纳入管理未完成，且恢复原状失败：${errorMessage(error)}；${errorMessage(rollbackError)}`,
-        );
+      }
+      for (const plan of [...plans].reverse()) {
+        await relocateSkillHome({ sourceDir: plan.targetHome, targetDir: plan.sourceReal }).catch(() => undefined);
+      }
+      for (const plan of plans) {
+        for (const link of [...plan.linksToRemove, ...plan.linksToMove]) {
+          await createDirectoryLink(plan.sourceReal, link.path, this.platform).catch(() => undefined);
+        }
       }
       throw new AppError('FS_ERROR', `纳入管理未完成，已恢复原目录与链接：${errorMessage(error)}`);
     }
+
     const nowIso = isoNow(this.now);
-    const invocation = {
-      modelInvocable: skill.invocation.modelInvocable,
-      userInvocable: skill.invocation.userInvocable,
-      note: skill.invocation.note,
-    };
-    if (workspaceOwned) {
-      const record: ManagedWorkspaceSkillRecord = {
-        id: skill.id,
-        ownerScope,
-        name: skill.name,
-        description: skill.description,
-        homePath: managedReal,
-        originPath: homeReal,
-        invocation,
-        createdAt: nowIso,
-        updatedAt: nowIso,
+    const undoRecords: NativeUndoEntry['copies'] = [];
+    for (const plan of plans) {
+      const invocation = {
+        modelInvocable: plan.definition.invocation.modelInvocable,
+        userInvocable: plan.definition.invocation.userInvocable,
+        note: plan.definition.invocation.note,
       };
-      this.state.managedWorkspaceSkills.push(record);
-    } else {
-      this.state.localSkills.push({
-        id: skill.id,
-        name: skill.name,
-        description: skill.description,
-        homePath: managedReal,
-        invocation,
-        adoptedOrigin: 'global',
-        originPath: homeReal,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      });
+      const managedReal = plan.targetReal!;
+      if (workspaceOwned) {
+        const recordId = plan.isPrimary ? skill.id : randomId('wscopy', 8);
+        const existingRecord = this.state.managedWorkspaceSkills.find((item) => item.id === recordId);
+        if (existingRecord) {
+          existingRecord.homePath = managedReal;
+          existingRecord.originPath = plan.sourceReal;
+          existingRecord.description = plan.definition.description;
+          existingRecord.invocation = invocation;
+          existingRecord.updatedAt = nowIso;
+        } else {
+          const record: ManagedWorkspaceSkillRecord = {
+            id: recordId,
+            ...(plan.isPrimary ? {} : { skillId: skill.id }),
+            ownerScope,
+            name: skill.name,
+            description: plan.definition.description,
+            homePath: managedReal,
+            originPath: plan.sourceReal,
+            invocation,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          this.state.managedWorkspaceSkills.push(record);
+        }
+        undoRecords.push({
+          originalHomePath: plan.sourceReal,
+          managedHomePath: managedReal,
+          recordId,
+          recordKind: 'workspace',
+        });
+      } else {
+        const recordId = plan.isPrimary ? skill.id : randomId('lcopy', 8);
+        const existingRecord = this.state.localSkills.find((item) => item.id === recordId);
+        if (existingRecord) {
+          existingRecord.homePath = managedReal;
+          existingRecord.originPath = plan.sourceReal;
+          existingRecord.description = plan.definition.description;
+          existingRecord.invocation = invocation;
+          existingRecord.updatedAt = nowIso;
+        } else {
+          const record: LocalSkillRecord = {
+            id: recordId,
+            ...(plan.isPrimary ? {} : { skillId: skill.id }),
+            name: skill.name,
+            description: plan.definition.description,
+            homePath: managedReal,
+            invocation,
+            adoptedOrigin: 'global',
+            originPath: plan.sourceReal,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          };
+          this.state.localSkills.push(record);
+        }
+        undoRecords.push({
+          originalHomePath: plan.sourceReal,
+          managedHomePath: managedReal,
+          recordId,
+          recordKind: 'local',
+        });
+      }
     }
     this.pendingStateDirty = true;
     const snapshot = await this.reconcileInternal();
-    const afterCell = disableAgentId
-      ? snapshot.effective[skill.id]?.[disableAgentId]?.[ownerScope]
-      : undefined;
-    const stillVisible = Boolean(afterCell?.visible);
-    const verified = disableAgentId ? !stillVisible : Boolean(snapshot.skills.some((item) => item.id === skill.id));
-    const movedProjections: ConvertedProjectionView[] = linksToMove.map((link) => ({
-      agentId: link.agentId,
-      agentName: link.agentName,
-      path: link.path,
-      displayPath: this.display(link.path),
+    const stoppedAgents: StoppedAgentView[] = stoppedAgentIds.map((id) => ({
+      agentId: id,
+      agentName: this.agentName(id),
     }));
+    const stillVisibleIds = disableAgentId
+      ? stoppedAgentIds.filter((id) => Boolean(snapshot.effective[skill.id]?.[id]?.[ownerScope]?.visible))
+      : [];
+    const verified = disableAgentId
+      ? stillVisibleIds.length === 0
+      : Boolean(snapshot.skills.some((item) => item.id === skill.id));
+    const adoptedCopies: AdoptedCopyInfo[] = plans.map((plan) => ({
+      originPath: plan.sourceReal,
+      originDisplayPath: this.display(plan.sourceReal),
+      managedHomePath: plan.targetReal!,
+      managedHomeDisplayPath: this.display(plan.targetReal!),
+    }));
+    const movedProjections: ConvertedProjectionView[] = plans.flatMap((plan) =>
+      plan.linksToMove.map((link) => ({
+        agentId: link.agentId,
+        agentName: link.agentName,
+        path: link.path,
+        displayPath: this.display(link.path),
+      })),
+    );
     let message: string;
     if (disableAgentId) {
-      const agentName = this.agentName(disableAgentId);
-      message = verified
-        ? `已纳入管理并停用 ${agentName} 对「${skill.name}」的原位可见；本体已迁入受管库。`
-        : `「${skill.name}」的本体已迁入受管库，但 ${agentName} 仍能读到同名技能，请查看检查器。`;
+      const stoppedNames = stoppedAgents.map((item) => item.agentName).join('、');
+      const clickedName = this.agentName(disableAgentId);
+      if (verified) {
+        message =
+          stoppedAgents.length > 1
+            ? `已纳入管理并停用 ${stoppedNames} 对「${skill.name}」的原位可见（它们直接读取同一个目录）；本体已迁入受管库。`
+            : `已纳入管理并停用 ${clickedName} 对「${skill.name}」的原位可见；本体已迁入受管库。`;
+      } else {
+        const remainNames = stillVisibleIds.map((id) => this.agentName(id)).join('、');
+        message = `「${skill.name}」的本体已迁入受管库，但 ${remainNames} 仍能读到同名技能，请查看检查器。`;
+      }
     } else {
       message = `已将「${skill.name}」纳入管理，本体已迁入受管库；现在可以对任意范围启用。`;
     }
@@ -3158,8 +3660,9 @@ export class SkillshelfService {
       this.nativeUndoEntries.set(undoToken, {
         skillId: skill.id,
         disabledAgentId: disableAgentId ?? '',
-        originalHomePath: homeReal,
-        managedHomePath: managedReal,
+        originalHomePath: adoptedCopies[0]!.originPath,
+        managedHomePath: adoptedCopies[0]!.managedHomePath,
+        copies: undoRecords,
         createdAt: nowIso,
       });
       while (this.nativeUndoEntries.size > MAX_UNDO_ENTRIES) {
@@ -3170,84 +3673,127 @@ export class SkillshelfService {
     }
     return {
       verified,
-      outcome: verified ? (disableAgentId ? 'inactive' : 'active') : stillVisible ? 'partial' : 'broken',
+      outcome: verified ? (disableAgentId ? 'inactive' : 'active') : stillVisibleIds.length > 0 ? 'partial' : 'broken',
       message,
       snapshot,
       ...(undoToken ? { undoToken } : {}),
-      originPath: homeReal,
-      originDisplayPath: this.display(homeReal),
-      managedHomePath: managedReal,
-      managedHomeDisplayPath: this.display(managedReal),
+      originPath: adoptedCopies[0]!.originPath,
+      originDisplayPath: adoptedCopies[0]!.originDisplayPath,
+      managedHomePath: adoptedCopies[0]!.managedHomePath,
+      managedHomeDisplayPath: adoptedCopies[0]!.managedHomeDisplayPath,
+      adoptedCopies,
       movedProjections,
+      stoppedAgents,
     };
   }
 
   private async undoNativeConversion(entry: NativeUndoEntry): Promise<ActivationResult> {
     return this.enqueue(async () => {
-      const localRecord = this.state.localSkills.find((item) => item.id === entry.skillId);
-      const record = localRecord ?? this.state.managedWorkspaceSkills.find((item) => item.id === entry.skillId);
-      if (!record) throw new AppError('UNDO_EXPIRED', '托管记录已不存在，无法撤销。');
-      const managedReal = await fs.realpath(record.homePath).catch(() => null);
-      if (!managedReal) throw new AppError('NOT_FOUND', '受管库中的本体目录已不存在，无法撤销。');
-      if (!samePath(managedReal, entry.managedHomePath)) {
-        throw new AppError('CONFLICT', '受管库中的本体位置已变化，无法自动撤销。');
+      const entries: NativeUndoEntry['copies'] =
+        entry.copies && entry.copies.length > 0
+          ? entry.copies
+          : [
+              {
+                originalHomePath: entry.originalHomePath,
+                managedHomePath: entry.managedHomePath,
+                recordId: entry.skillId,
+                recordKind: 'workspace',
+              },
+            ];
+      const recordIds = new Set(entries.map((item) => item.recordId));
+      const anyRecord =
+        this.state.localSkills.find((item) => recordIds.has(item.id)) ??
+        this.state.managedWorkspaceSkills.find((item) => recordIds.has(item.id));
+      if (!anyRecord) throw new AppError('UNDO_EXPIRED', '托管记录已不存在，无法撤销。');
+      const skillName = anyRecord.name;
+
+      interface UndoPlan {
+        managedReal: string;
+        original: string;
+        restoredReal?: string;
+        projections: Array<{ path: string; agentId: string; agentName: string; scopeKey: string }>;
       }
-      const originalStat = await fs.lstat(entry.originalHomePath).catch(() => null);
-      if (originalStat) {
-        throw new AppError(
-          'CONFLICT',
-          `原位置 ${this.display(entry.originalHomePath)} 已被占用，无法撤销；请先移走该位置的内容。`,
-        );
+      const plans: UndoPlan[] = [];
+      for (const item of entries) {
+        const managedReal = await fs.realpath(item.managedHomePath).catch(() => null);
+        if (!managedReal) throw new AppError('NOT_FOUND', '受管库中的本体目录已不存在，无法撤销。');
+        if (!samePath(managedReal, item.managedHomePath)) {
+          throw new AppError('CONFLICT', '受管库中的本体位置已变化，无法自动撤销。');
+        }
+        const originalStat = await fs.lstat(item.originalHomePath).catch(() => null);
+        if (originalStat) {
+          throw new AppError(
+            'CONFLICT',
+            `原位置 ${this.display(item.originalHomePath)} 已被占用，无法撤销；请先移走该位置的内容。`,
+          );
+        }
+        await ensureDir(path.dirname(item.originalHomePath));
+        const projections = await this.projectionLinksForHome(entry.skillId, managedReal);
+        plans.push({ managedReal, original: item.originalHomePath, projections });
       }
-      await ensureDir(path.dirname(entry.originalHomePath));
-      const projections = await this.projectionLinksForHome(entry.skillId, managedReal);
-      await relocateSkillHome({
-        sourceDir: managedReal,
-        targetDir: entry.originalHomePath,
-      });
-      const homeReal = await fs.realpath(entry.originalHomePath).catch(() => entry.originalHomePath);
+
+      const moved: UndoPlan[] = [];
       try {
-        for (const link of projections) {
-          await removeDirectoryLink(link.path);
-          await createDirectoryLink(homeReal, link.path, this.platform);
+        for (const plan of plans) {
+          await relocateSkillHome({ sourceDir: plan.managedReal, targetDir: plan.original });
+          moved.push(plan);
         }
       } catch (error) {
-        for (const link of projections) {
-          try {
-            const stat = await fs.lstat(link.path).catch(() => null);
-            if (stat?.isSymbolicLink()) await removeDirectoryLink(link.path);
-          } catch {
-            // best effort; recreated below once the Home is back in the library
+        for (const plan of [...moved].reverse()) {
+          await relocateSkillHome({ sourceDir: plan.original, targetDir: plan.managedReal }).catch(() => undefined);
+        }
+        throw new AppError('FS_ERROR', `撤销未完成，已保持托管状态：${errorMessage(error)}`);
+      }
+      for (const plan of plans) {
+        plan.restoredReal = await fs.realpath(plan.original).catch(() => plan.original);
+      }
+      const touched: Array<{ path: string }> = [];
+      try {
+        for (const plan of plans) {
+          for (const link of plan.projections) {
+            await removeDirectoryLink(link.path);
+            await createDirectoryLink(plan.restoredReal!, link.path, this.platform);
+            touched.push({ path: link.path });
           }
         }
-        try {
-          await relocateSkillHome({ sourceDir: homeReal, targetDir: managedReal });
-          for (const link of projections) {
-            await createDirectoryLink(managedReal, link.path, this.platform).catch(() => undefined);
+      } catch (error) {
+        for (const item of touched) {
+          try {
+            const stat = await fs.lstat(item.path).catch(() => null);
+            if (stat?.isSymbolicLink()) await removeDirectoryLink(item.path);
+          } catch {
+            // best effort; recreated once the copies are back in the library
           }
-        } catch (rollbackError) {
-          throw new AppError(
-            'FS_ERROR',
-            `撤销未完成，且恢复托管状态失败：${errorMessage(error)}；${errorMessage(rollbackError)}`,
-          );
+        }
+        for (const plan of [...plans].reverse()) {
+          await relocateSkillHome({ sourceDir: plan.original, targetDir: plan.managedReal }).catch(() => undefined);
+        }
+        for (const plan of plans) {
+          for (const link of plan.projections) {
+            await createDirectoryLink(plan.managedReal, link.path, this.platform).catch(() => undefined);
+          }
         }
         throw new AppError('FS_ERROR', `撤销未完成，已保持托管状态：${errorMessage(error)}`);
       }
       this.state.managedWorkspaceSkills = this.state.managedWorkspaceSkills.filter(
-        (item) => item.id !== entry.skillId,
+        (item) => !recordIds.has(item.id),
       );
-      this.state.localSkills = this.state.localSkills.filter((item) => item.id !== entry.skillId);
+      this.state.localSkills = this.state.localSkills.filter((item) => !recordIds.has(item.id));
       this.pendingStateDirty = true;
       const snapshot = await this.reconcileInternal();
-      const restored = snapshot.skills.find(
-        (item) => item.id === entry.skillId && item.placement === 'in-place',
+      const restoredSkill = snapshot.skills.find((item) => item.id === entry.skillId);
+      const restoredAll = plans.every((plan) =>
+        Boolean(
+          restoredSkill?.copies.some((copy) => !copy.managed && samePath(copy.path, plan.restoredReal!)),
+        ),
       );
       const disabledName = entry.disabledAgentId ? this.agentName(entry.disabledAgentId) : '';
+      const firstShown = this.display(plans[0]!.restoredReal!);
       const message = disabledName
-        ? `已撤销：「${record.name}」已迁回 ${this.display(homeReal)}，${disabledName} 恢复原位可见。`
-        : `已撤销纳入管理：「${record.name}」已迁回 ${this.display(homeReal)}。`;
+        ? `已撤销：「${skillName}」已迁回 ${firstShown}，${disabledName} 恢复原位可见。`
+        : `已撤销纳入管理：「${skillName}」已迁回 ${firstShown}。`;
       return {
-        verified: Boolean(restored),
+        verified: Boolean(restoredSkill) && restoredAll,
         outcome: 'active',
         message,
         snapshot,
@@ -4580,10 +5126,6 @@ export class SkillshelfService {
                 pending.push({ ...base, skipMessage: `${agent.name} 直接读取该技能所在目录，原生可见，无需再写链接。` });
                 continue;
               }
-              if (eff?.visible && eff.via === 'agent-copy') {
-                pending.push({ ...base, skipMessage: `${agent.name} 的项目目录里已有同名技能，可直接使用，无需启用。` });
-                continue;
-              }
               if (skill.placement === 'in-place' && scopeKey !== skill.ownerScope) {
                 pending.push({
                   ...base,
@@ -4773,64 +5315,152 @@ export class SkillshelfService {
           continue;
         }
 
-        const managedRecord = this.state.localSkills.find((item) => item.id === skill.id);
-        const legacyRecord = this.state.managedWorkspaceSkills.find((item) => item.id === skill.id);
-        const record = managedRecord ?? legacyRecord;
-        const homeReal = await fs.realpath(skill.homePath).catch(() => null);
-        if (!homeReal) {
-          push({ outcome: 'failed', message: '技能本体目录不存在，无法移入回收站。' });
+        interface RemoveCopyPlan {
+          sourceReal: string;
+          trashPath: string;
+          description: string;
+          invocation: TrashEntryRecord['invocation'];
+          managedKind?: 'local' | 'workspace';
+          recordId?: string;
+          originPath?: string;
+          adoptedOrigin?: 'global';
+          keptInGlobal?: boolean;
+        }
+        const copyViews: SkillCopyView[] =
+          skill.copies.length > 0
+            ? skill.copies
+            : [{ path: skill.homePath, displayPath: skill.homeDisplayPath, managed: skill.placement === 'managed' }];
+        const entryId = randomId('trash', 8);
+        const plans: RemoveCopyPlan[] = [];
+        let prepareError = '';
+        for (const [index, copy] of copyViews.entries()) {
+          const sourceReal = await fs.realpath(copy.path).catch(() => null);
+          if (!sourceReal) {
+            prepareError = '技能本体目录不存在，无法移入回收站。';
+            break;
+          }
+          const inspection = await this.inspectPlainDirectory(sourceReal);
+          if (inspection.kind !== 'skill' || !inspection.definition) {
+            prepareError = '技能目录已不是合法技能，无法移入回收站。';
+            break;
+          }
+          const localRecord = this.state.localSkills.find((item) => samePath(item.homePath, copy.path));
+          const workspaceRecord = this.state.managedWorkspaceSkills.find((item) => samePath(item.homePath, copy.path));
+          const baseName = `${entryId}--${readableSegment(skill.name, 'skill')}`;
+          let trashPath = path.join(this.trashDir, index === 0 ? baseName : `${baseName}--${index + 1}`);
+          let bump = index + 1;
+          while (await pathExists(trashPath)) {
+            bump += 1;
+            trashPath = path.join(this.trashDir, `${baseName}--${bump}`);
+          }
+          const definition = inspection.definition;
+          plans.push({
+            sourceReal,
+            trashPath,
+            description: definition.description,
+            invocation: {
+              modelInvocable: definition.invocation.modelInvocable,
+              userInvocable: definition.invocation.userInvocable,
+              note: definition.invocation.note,
+            },
+            ...(localRecord
+              ? {
+                  managedKind: 'local' as const,
+                  recordId: localRecord.id,
+                  ...(localRecord.originPath ? { originPath: localRecord.originPath } : {}),
+                  ...(localRecord.adoptedOrigin ? { adoptedOrigin: localRecord.adoptedOrigin } : {}),
+                  ...(localRecord.keptInGlobal ? { keptInGlobal: true } : {}),
+                }
+              : workspaceRecord
+                ? {
+                    managedKind: 'workspace' as const,
+                    recordId: workspaceRecord.id,
+                    ...(workspaceRecord.originPath ? { originPath: workspaceRecord.originPath } : {}),
+                  }
+                : {}),
+          });
+        }
+        if (prepareError) {
+          push({ outcome: 'failed', message: prepareError });
           continue;
         }
-        const entryId = randomId('trash', 8);
-        const trashPath = path.join(this.trashDir, `${entryId}--${readableSegment(skill.name, 'skill')}`);
+        const movedPlans: RemoveCopyPlan[] = [];
         try {
           await ensureDir(this.trashDir);
-          await relocateSkillHome({ sourceDir: homeReal, targetDir: trashPath });
+          for (const plan of plans) {
+            await relocateSkillHome({ sourceDir: plan.sourceReal, targetDir: plan.trashPath });
+            movedPlans.push(plan);
+          }
         } catch (error) {
+          for (const plan of [...movedPlans].reverse()) {
+            await relocateSkillHome({ sourceDir: plan.trashPath, targetDir: plan.sourceReal }).catch(
+              () => undefined,
+            );
+          }
           push({ outcome: 'failed', message: `移除失败：${errorMessage(error)}` });
           continue;
         }
+        const rollbackMoves = async (): Promise<void> => {
+          for (const plan of [...plans].reverse()) {
+            await relocateSkillHome({ sourceDir: plan.trashPath, targetDir: plan.sourceReal }).catch(
+              () => undefined,
+            );
+          }
+        };
         try {
           await this.removeActivationRecords((recordItem) => recordItem.skillId === skill.id, {
             removeExistingLinks: false,
           });
-          const managedKind = managedRecord ? ('local' as const) : legacyRecord ? ('workspace' as const) : undefined;
+          const primary = plans[0]!;
+          const extraCopies: TrashExtraCopyRecord[] = plans.slice(1).map((plan) => ({
+            trashPath: plan.trashPath,
+            originalHomePath: plan.sourceReal,
+            description: plan.description,
+            invocation: plan.invocation,
+            ...(plan.managedKind ? { managedKind: plan.managedKind } : {}),
+            ...(plan.recordId ? { recordId: plan.recordId } : {}),
+            ...(plan.originPath ? { originPath: plan.originPath } : {}),
+            ...(plan.adoptedOrigin ? { adoptedOrigin: plan.adoptedOrigin } : {}),
+            ...(plan.keptInGlobal ? { keptInGlobal: true } : {}),
+          }));
           const entry: TrashEntryRecord = {
             id: entryId,
             skillId: skill.id,
             name: skill.name,
-            description: skill.description,
+            description: primary.description,
             ownerScope: skill.ownerScope,
-            invocation: {
-              modelInvocable: skill.invocation.modelInvocable,
-              userInvocable: skill.invocation.userInvocable,
-              note: skill.invocation.note,
-            },
-            originalHomePath: homeReal,
-            trashPath,
+            invocation: primary.invocation,
+            originalHomePath: primary.sourceReal,
+            trashPath: primary.trashPath,
             removedAt: nowIso,
-            ...(managedKind ? { managedKind } : {}),
-            ...(record?.originPath ? { originPath: record.originPath } : {}),
-            ...(managedRecord?.adoptedOrigin ? { adoptedOrigin: managedRecord.adoptedOrigin } : {}),
-            ...(managedRecord?.keptInGlobal ? { keptInGlobal: true } : {}),
+            ...(primary.managedKind ? { managedKind: primary.managedKind } : {}),
+            ...(primary.originPath ? { originPath: primary.originPath } : {}),
+            ...(primary.adoptedOrigin ? { adoptedOrigin: primary.adoptedOrigin } : {}),
+            ...(primary.keptInGlobal ? { keptInGlobal: true } : {}),
+            ...(extraCopies.length > 0 ? { extraCopies } : {}),
           };
           this.state.trash.push(entry);
-          this.state.localSkills = this.state.localSkills.filter((item) => item.id !== skill.id);
-          this.state.managedWorkspaceSkills = this.state.managedWorkspaceSkills.filter((item) => item.id !== skill.id);
+          this.state.localSkills = this.state.localSkills.filter(
+            (item) => item.id !== skill.id && item.skillId !== skill.id,
+          );
+          this.state.managedWorkspaceSkills = this.state.managedWorkspaceSkills.filter(
+            (item) => item.id !== skill.id && item.skillId !== skill.id,
+          );
           this.resolveSkillIssues(skill.id, nowIso);
           this.pendingStateDirty = true;
-          const shownTrash = this.display(trashPath);
+          const shownTrash = this.display(primary.trashPath);
           push({
             outcome: 'ok',
             trashId: entry.id,
-            trashPath,
+            trashPath: primary.trashPath,
             trashDisplayPath: shownTrash,
-            message: `已移除「${skill.name}」；目录已移入回收站（${shownTrash}），可在左侧「回收站」恢复或彻底删除。`,
+            message:
+              plans.length > 1
+                ? `已移除「${skill.name}」；${plans.length} 个目录已移入回收站（${shownTrash} 等），可在左侧「回收站」恢复或彻底删除。`
+                : `已移除「${skill.name}」；目录已移入回收站（${shownTrash}），可在左侧「回收站」恢复或彻底删除。`,
           });
         } catch (error) {
-          await relocateSkillHome({ sourceDir: trashPath, targetDir: homeReal }).catch(
-            () => undefined,
-          );
+          await rollbackMoves();
           push({ outcome: 'failed', message: `移除失败：${errorMessage(error)}` });
         }
       }
@@ -4855,97 +5485,156 @@ export class SkillshelfService {
       if (!snapshotBefore) throw new AppError('INTERNAL', '技能服务尚未就绪。');
       const entry = this.state.trash.find((item) => item.id === input.entryId);
       if (!entry) throw new AppError('NOT_FOUND', '回收站里找不到这一项，可能已被恢复或彻底删除。');
-      if (!isStrictlyInside(this.trashDir, entry.trashPath)) {
-        throw new AppError('FS_ERROR', '回收站项目路径不合法，无法恢复。');
+      interface RestoreTarget {
+        originalHomePath: string;
+        trashPath: string;
+        description: string;
+        invocation: TrashEntryRecord['invocation'];
+        managedKind?: 'local' | 'workspace';
+        recordId?: string;
+        originPath?: string;
+        adoptedOrigin?: 'global';
+        keptInGlobal?: boolean;
+        sourceReal?: string;
       }
-      const entryStat = await fs.lstat(entry.trashPath).catch(() => null);
-      if (!entryStat || !entryStat.isDirectory()) {
-        throw new AppError('NOT_FOUND', '回收站里的技能目录已不存在，只能彻底删除这项记录。');
-      }
+      const targets: RestoreTarget[] = [
+        {
+          originalHomePath: entry.originalHomePath,
+          trashPath: entry.trashPath,
+          description: entry.description,
+          invocation: entry.invocation,
+          ...(entry.managedKind ? { managedKind: entry.managedKind } : {}),
+          ...(entry.managedKind ? { recordId: entry.skillId } : {}),
+          ...(entry.originPath ? { originPath: entry.originPath } : {}),
+          ...(entry.adoptedOrigin ? { adoptedOrigin: entry.adoptedOrigin } : {}),
+          ...(entry.keptInGlobal ? { keptInGlobal: true } : {}),
+        },
+        ...(entry.extraCopies ?? []).map((copy) => ({
+          originalHomePath: copy.originalHomePath,
+          trashPath: copy.trashPath,
+          description: copy.description,
+          invocation: copy.invocation,
+          ...(copy.managedKind ? { managedKind: copy.managedKind } : {}),
+          ...(copy.recordId ? { recordId: copy.recordId } : {}),
+          ...(copy.originPath ? { originPath: copy.originPath } : {}),
+          ...(copy.adoptedOrigin ? { adoptedOrigin: copy.adoptedOrigin } : {}),
+          ...(copy.keptInGlobal ? { keptInGlobal: true } : {}),
+        })),
+      ];
       const trashRootReal = await fs.realpath(this.trashDir).catch(() => path.resolve(this.trashDir));
-      const sourceReal = await fs.realpath(entry.trashPath).catch(() => null);
-      if (!sourceReal || !isStrictlyInside(trashRootReal, sourceReal)) {
-        throw new AppError('FS_ERROR', '回收站项目目录不在回收站范围内，拒绝恢复。');
+      for (const target of targets) {
+        if (!isStrictlyInside(this.trashDir, target.trashPath)) {
+          throw new AppError('FS_ERROR', '回收站项目路径不合法，无法恢复。');
+        }
+        const entryStat = await fs.lstat(target.trashPath).catch(() => null);
+        if (!entryStat || !entryStat.isDirectory()) {
+          throw new AppError('NOT_FOUND', '回收站里的技能目录已不存在，只能彻底删除这项记录。');
+        }
+        const sourceReal = await fs.realpath(target.trashPath).catch(() => null);
+        if (!sourceReal || !isStrictlyInside(trashRootReal, sourceReal)) {
+          throw new AppError('FS_ERROR', '回收站项目目录不在回收站范围内，拒绝恢复。');
+        }
+        target.sourceReal = sourceReal;
       }
       if (entry.ownerScope !== SCOPE_GLOBAL && !this.state.workspaces.some((item) => item.id === entry.ownerScope)) {
         throw new AppError('CONFLICT', '这项技能所属的工作区已移除，无法恢复到技能库；可以彻底删除。');
       }
-      const existingTarget = await fs.lstat(entry.originalHomePath).catch(() => null);
-      if (existingTarget) {
-        throw new AppError(
-          'CONFLICT',
-          `原位置 ${this.display(entry.originalHomePath)} 已被占用，请先移走其中的内容后再恢复。`,
-        );
+      for (const target of targets) {
+        const existingTarget = await fs.lstat(target.originalHomePath).catch(() => null);
+        if (existingTarget) {
+          throw new AppError(
+            'CONFLICT',
+            `原位置 ${this.display(target.originalHomePath)} 已被占用，请先移走其中的内容后再恢复。`,
+          );
+        }
       }
       const conflict = snapshotBefore.skills.find(
         (item) =>
           item.name === entry.name &&
           item.ownerScope === entry.ownerScope &&
-          !samePath(item.homePath, entry.originalHomePath),
+          !targets.some((target) => item.copies.some((copy) => samePath(copy.path, target.originalHomePath))),
       );
       if (conflict) {
         throw new AppError('CONFLICT', `技能库中已有同名技能「${entry.name}」，请先重命名或移除它后再恢复。`);
       }
-      const parent = path.dirname(entry.originalHomePath);
-      const parentStat = await fs.stat(parent).catch(() => null);
-      if (!parentStat || !parentStat.isDirectory()) {
-        if (isSameOrInside(this.dataDir, entry.originalHomePath)) await ensureDir(parent);
-        else throw new AppError('CONFLICT', `原目录 ${this.display(parent)} 已不存在，无法恢复；可以彻底删除。`);
+      for (const target of targets) {
+        const parent = path.dirname(target.originalHomePath);
+        const parentStat = await fs.stat(parent).catch(() => null);
+        if (!parentStat || !parentStat.isDirectory()) {
+          if (isSameOrInside(this.dataDir, target.originalHomePath)) await ensureDir(parent);
+          else throw new AppError('CONFLICT', `原目录 ${this.display(parent)} 已不存在，无法恢复；可以彻底删除。`);
+        }
       }
+      const moved: RestoreTarget[] = [];
       try {
-        await relocateSkillHome({
-          sourceDir: sourceReal,
-          targetDir: entry.originalHomePath,
-        });
+        for (const target of targets) {
+          await relocateSkillHome({
+            sourceDir: target.sourceReal!,
+            targetDir: target.originalHomePath,
+          });
+          moved.push(target);
+        }
       } catch (error) {
+        for (const target of [...moved].reverse()) {
+          await relocateSkillHome({ sourceDir: target.originalHomePath, targetDir: target.sourceReal! }).catch(
+            () => undefined,
+          );
+        }
         throw new AppError('FS_ERROR', `恢复未完成：${errorMessage(error)}`);
       }
-      const restoredReal = await fs.realpath(entry.originalHomePath).catch(() => entry.originalHomePath);
       const nowIso = isoNow(this.now);
-      if (entry.managedKind === 'local') {
-        this.state.localSkills = this.state.localSkills.filter((item) => item.id !== entry.skillId);
-        this.state.localSkills.push({
-          id: entry.skillId,
-          name: entry.name,
-          description: entry.description,
-          homePath: restoredReal,
-          invocation: entry.invocation,
-          ...(entry.adoptedOrigin ? { adoptedOrigin: entry.adoptedOrigin } : {}),
-          ...(entry.originPath ? { originPath: entry.originPath } : {}),
-          ...(entry.keptInGlobal ? { keptInGlobal: true } : {}),
-          createdAt: entry.removedAt,
-          updatedAt: nowIso,
-        });
-      } else if (entry.managedKind === 'workspace') {
-        this.state.managedWorkspaceSkills = this.state.managedWorkspaceSkills.filter(
-          (item) => item.id !== entry.skillId,
+      for (const target of targets) {
+        const restoredReal = await fs.realpath(target.originalHomePath).catch(() => target.originalHomePath);
+        const recordId = target.recordId ?? entry.skillId;
+        const extra = recordId !== entry.skillId;
+        if (target.managedKind === 'local') {
+          this.state.localSkills = this.state.localSkills.filter((item) => item.id !== recordId);
+          this.state.localSkills.push({
+            id: recordId,
+            ...(extra ? { skillId: entry.skillId } : {}),
+            name: entry.name,
+            description: target.description,
+            homePath: restoredReal,
+            invocation: target.invocation,
+            ...(target.adoptedOrigin ? { adoptedOrigin: target.adoptedOrigin } : {}),
+            ...(target.originPath ? { originPath: target.originPath } : {}),
+            ...(target.keptInGlobal ? { keptInGlobal: true } : {}),
+            createdAt: entry.removedAt,
+            updatedAt: nowIso,
+          });
+        } else if (target.managedKind === 'workspace') {
+          this.state.managedWorkspaceSkills = this.state.managedWorkspaceSkills.filter((item) => item.id !== recordId);
+          this.state.managedWorkspaceSkills.push({
+            id: recordId,
+            ...(extra ? { skillId: entry.skillId } : {}),
+            ownerScope: entry.ownerScope,
+            name: entry.name,
+            description: target.description,
+            homePath: restoredReal,
+            ...(target.originPath ? { originPath: target.originPath } : {}),
+            invocation: target.invocation,
+            createdAt: entry.removedAt,
+            updatedAt: nowIso,
+          });
+        }
+        this.state.ignoredLocalSkills = this.state.ignoredLocalSkills.filter(
+          (item) => !samePath(item, target.originalHomePath),
         );
-        this.state.managedWorkspaceSkills.push({
-          id: entry.skillId,
-          ownerScope: entry.ownerScope,
-          name: entry.name,
-          description: entry.description,
-          homePath: restoredReal,
-          ...(entry.originPath ? { originPath: entry.originPath } : {}),
-          invocation: entry.invocation,
-          createdAt: entry.removedAt,
-          updatedAt: nowIso,
-        });
       }
-      this.state.ignoredLocalSkills = this.state.ignoredLocalSkills.filter(
-        (item) => !samePath(item, entry.originalHomePath) && !samePath(item, restoredReal),
-      );
       this.state.trash = this.state.trash.filter((item) => item.id !== entry.id);
       this.pendingStateDirty = true;
       const snapshot = await this.reconcileInternal();
+      const restoredPaths = targets.map((target) => target.originalHomePath);
       const found = snapshot.skills.find(
         (item) =>
-          item.id === entry.skillId || (item.name === entry.name && samePath(item.homePath, restoredReal)),
+          item.id === entry.skillId ||
+          (item.name === entry.name && item.copies.some((copy) => restoredPaths.some((p) => samePath(copy.path, p)))),
       );
-      const shown = this.display(restoredReal);
+      const shown = this.display(restoredPaths[0]!);
+      const countNote = targets.length > 1 ? `（共 ${targets.length} 个目录）` : '';
       const message = found
-        ? `已把「${entry.name}」恢复到 ${shown}，重新纳入技能库；之前的启用关系不会自动恢复。`
-        : `已把「${entry.name}」的目录恢复到 ${shown}，但当前扫描没有在技能库中发现它；请检查后再重新扫描。`;
+        ? `已把「${entry.name}」恢复到 ${shown}${countNote}，重新纳入技能库；之前的启用关系不会自动恢复。`
+        : `已把「${entry.name}」的目录恢复到 ${shown}${countNote}，但当前扫描没有在技能库中发现它；请检查后再重新扫描。`;
       return { snapshot, message };
     });
   }
@@ -4958,20 +5647,29 @@ export class SkillshelfService {
     return this.enqueue(async () => {
       const entry = this.state.trash.find((item) => item.id === input.entryId);
       if (!entry) throw new AppError('NOT_FOUND', '回收站里找不到这一项，可能已被恢复或彻底删除。');
-      if (!isStrictlyInside(this.trashDir, entry.trashPath)) {
-        throw new AppError('FS_ERROR', '回收站项目路径不合法，拒绝删除。');
-      }
-      const stat = await fs.lstat(entry.trashPath).catch(() => null);
-      if (stat && !stat.isDirectory()) {
-        throw new AppError('FS_ERROR', '回收站项目路径不合法，拒绝删除。');
-      }
-      if (stat) {
-        const trashRootReal = await fs.realpath(this.trashDir).catch(() => path.resolve(this.trashDir));
-        const entryReal = await fs.realpath(entry.trashPath).catch(() => null);
-        if (!entryReal || !isStrictlyInside(trashRootReal, entryReal)) {
+      const trashPaths = [
+        entry.trashPath,
+        ...(entry.extraCopies?.map((copy) => copy.trashPath) ?? []),
+      ];
+      const trashRootReal = await fs.realpath(this.trashDir).catch(() => path.resolve(this.trashDir));
+      for (const trashPath of trashPaths) {
+        if (!isStrictlyInside(this.trashDir, trashPath)) {
           throw new AppError('FS_ERROR', '回收站项目路径不合法，拒绝删除。');
         }
-        await removeManagedHome(this.trashDir, entry.trashPath);
+        const stat = await fs.lstat(trashPath).catch(() => null);
+        if (stat && !stat.isDirectory()) {
+          throw new AppError('FS_ERROR', '回收站项目路径不合法，拒绝删除。');
+        }
+        if (stat) {
+          const entryReal = await fs.realpath(trashPath).catch(() => null);
+          if (!entryReal || !isStrictlyInside(trashRootReal, entryReal)) {
+            throw new AppError('FS_ERROR', '回收站项目路径不合法，拒绝删除。');
+          }
+        }
+      }
+      for (const trashPath of trashPaths) {
+        const stat = await fs.lstat(trashPath).catch(() => null);
+        if (stat) await removeManagedHome(this.trashDir, trashPath);
       }
       this.state.trash = this.state.trash.filter((item) => item.id !== entry.id);
       this.pendingStateDirty = true;
@@ -4992,23 +5690,32 @@ export class SkillshelfService {
       const failedIds = new Set<string>();
       const failures: string[] = [];
       for (const entry of entries) {
-        if (!isStrictlyInside(this.trashDir, entry.trashPath)) {
+        const trashPaths = [
+          entry.trashPath,
+          ...(entry.extraCopies?.map((copy) => copy.trashPath) ?? []),
+        ];
+        if (trashPaths.some((trashPath) => !isStrictlyInside(this.trashDir, trashPath))) {
           failedIds.add(entry.id);
           failures.push(`${entry.name}：路径不合法`);
           continue;
         }
         try {
-          const stat = await fs.lstat(entry.trashPath).catch(() => null);
-          if (stat && !stat.isDirectory()) {
-            throw new AppError('FS_ERROR', '路径不合法');
-          }
-          if (stat) {
-            const trashRootReal = await fs.realpath(this.trashDir).catch(() => path.resolve(this.trashDir));
-            const entryReal = await fs.realpath(entry.trashPath).catch(() => null);
-            if (!entryReal || !isStrictlyInside(trashRootReal, entryReal)) {
+          const trashRootReal = await fs.realpath(this.trashDir).catch(() => path.resolve(this.trashDir));
+          for (const trashPath of trashPaths) {
+            const stat = await fs.lstat(trashPath).catch(() => null);
+            if (stat && !stat.isDirectory()) {
               throw new AppError('FS_ERROR', '路径不合法');
             }
-            await removeManagedHome(this.trashDir, entry.trashPath);
+            if (stat) {
+              const entryReal = await fs.realpath(trashPath).catch(() => null);
+              if (!entryReal || !isStrictlyInside(trashRootReal, entryReal)) {
+                throw new AppError('FS_ERROR', '路径不合法');
+              }
+            }
+          }
+          for (const trashPath of trashPaths) {
+            const stat = await fs.lstat(trashPath).catch(() => null);
+            if (stat) await removeManagedHome(this.trashDir, trashPath);
           }
           removedIds.add(entry.id);
         } catch (error) {

@@ -23,6 +23,7 @@ import {
   activationKey,
   ALL_SCOPE,
   getMatrixCellState,
+  readersForCopy,
   scopeLabel,
   scopesOf,
   targetableAgents,
@@ -349,7 +350,7 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
                   </li>
                   <li>
                     <span className="legend__swatch legend__swatch--native" aria-hidden="true" />
-                    原生可见 / 自带副本
+                    原生可见（直接读取该目录）
                   </li>
                   <li>
                     <span className="legend__swatch legend__swatch--off" aria-hidden="true" />
@@ -392,22 +393,43 @@ export function Inspector({ skill, onClose, variant }: InspectorProps) {
         </button>
         <div id="insp-location" className="insp-location" hidden={!locationOpen}>
           <ul className="insp-facts">
-            <li className="insp-fact">
-              <span className="insp-fact__label">本体目录</span>
-              <code className="insp-fact__value">{skill.homeDisplayPath}</code>
-              <button
-                type="button"
-                className="icon-btn icon-btn--xs insp-fact__copy"
-                aria-label="复制本体路径"
-                title="复制本体路径"
-                onClick={() => {
-                  void copyText(skill.homePath);
-                  toast.success('已复制路径');
-                }}
-              >
-                <Copy size={12} strokeWidth={1.8} aria-hidden="true" />
-              </button>
-            </li>
+            {skill.copies.map((copy, index) => {
+              const readers = readersForCopy(snapshot, skill, copy);
+              return (
+                <li className="insp-fact" key={copy.path}>
+                  <span className="insp-fact__label">
+                    {skill.copies.length > 1 ? `目录 ${index + 1}` : '本体目录'}
+                  </span>
+                  <code className="insp-fact__value">{copy.displayPath}</code>
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn--xs insp-fact__copy"
+                    aria-label={`复制目录 ${index + 1} 路径`}
+                    title="复制路径"
+                    onClick={() => {
+                      void copyText(copy.path);
+                      toast.success('已复制路径');
+                    }}
+                  >
+                    <Copy size={12} strokeWidth={1.8} aria-hidden="true" />
+                  </button>
+                  <span className="insp-copy-meta">
+                    <span className={cn('origin-tag', copy.managed ? 'origin-tag--local' : 'origin-tag--workspace')}>
+                      {copy.managed ? '受管' : '原位'}
+                    </span>
+                    {readers.length > 0 ? <span>由 {readers.join('、')} 直接读取</span> : null}
+                    {copy.originPath ? <span>原位置 {copy.originDisplayPath}</span> : null}
+                  </span>
+                </li>
+              );
+            })}
+            {skill.copies.length > 1 ? (
+              <li>
+                <p className="insp-note">
+                  同名技能有多份目录，各自内容由项目自行维护，SkillShelf 不合并也不覆盖；每个 Agent 标签只管理它直接读取的那份。
+                </p>
+              </li>
+            ) : null}
             {skill.origin === 'remote' && skill.remote ? (
               <>
                 <li className="insp-fact">

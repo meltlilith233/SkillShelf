@@ -190,21 +190,26 @@ describe('workspace-owned skills', () => {
     });
   });
 
-  it('treats an Agent-owned same-name project copy as a usable agent copy', async () => {
-    const project = path.join(box.root, 'project-agent-copy');
+  it('treats same-name directories in different Agent roots as copies of one skill row', async () => {
+    const project = path.join(box.root, 'project-same-name-copies');
     const sharedCopy = await writeSkill(path.join(project, '.agents', 'skills'), 'acestep', {
       description: 'Shared copy.',
     });
     const claudeCopy = await writeSkill(path.join(project, '.claude', 'skills'), 'acestep', {
       description: 'Claude copy.',
     });
+    const sharedCopyReal = await fs.realpath(sharedCopy);
     const claudeCopyReal = await fs.realpath(claudeCopy);
     const added = await box.service.addWorkspace({ path: project });
     const ws = added.workspaceId;
-    const skill = added.snapshot.skills.find((item) => item.name === 'acestep')!;
+    const skills = added.snapshot.skills.filter((item) => item.name === 'acestep');
+    expect(skills).toHaveLength(1);
+    const skill = skills[0]!;
     expect(skill.ownerScope).toBe(ws);
-    expect(skill.homePath).toBe(await fs.realpath(sharedCopy));
-    expect(skill.duplicates.map((item) => item.path)).toContain(claudeCopyReal);
+    expect(skill.homePath).toBe(sharedCopyReal);
+    expect(skill.duplicates).toEqual([]);
+    expect(skill.copies.map((copy) => copy.path)).toEqual([sharedCopyReal, claudeCopyReal]);
+    expect(skill.copies.every((copy) => !copy.managed)).toBe(true);
 
     expect(added.snapshot.effective[skill.id]!['dsh']![ws]).toMatchObject({
       visible: true,
@@ -212,18 +217,18 @@ describe('workspace-owned skills', () => {
       via: 'native',
     });
     const claudeCell = added.snapshot.effective[skill.id]!['claude-code']![ws]!;
-    expect(claudeCell).toMatchObject({ visible: true, status: 'available', via: 'agent-copy' });
+    expect(claudeCell).toMatchObject({ visible: true, status: 'available', via: 'native' });
     expect(claudeCell.winner?.path).toBe(claudeCopyReal);
+    expect(claudeCell.winner?.matchedCopyPath).toBe(claudeCopyReal);
     expect(claudeCell.shadowedBy).toBeUndefined();
-    expect(claudeCell.note).toContain('Claude Code 直接读取项目里的同名技能 acestep');
-    expect(claudeCell.note).toContain('SkillShelf 里的 acestep');
     expect(added.snapshot.effective[skill.id]!['codex']![ws]).toMatchObject({
       visible: true,
       status: 'available',
       via: 'native',
     });
+    expect(added.snapshot.effective[skill.id]!['codex']![ws]?.winner?.matchedCopyPath).toBe(sharedCopyReal);
 
-    // Batch activation skips the Agent-owned copy instead of creating a record or an issue.
+    // Batch activation skips the Agent that already reads its copy directly.
     const batch = await box.service.setBatchActivation({
       skillIds: [skill.id],
       agentIds: ['claude-code'],
@@ -231,7 +236,7 @@ describe('workspace-owned skills', () => {
       enabled: true,
     });
     expect(batch.results[0]).toMatchObject({ outcome: 'skipped' });
-    expect(batch.results[0]?.message).toContain('项目目录里已有同名技能');
+    expect(batch.results[0]?.message).toContain('原生可见');
     expect(batch.snapshot.activations.filter((item) => item.skillId === skill.id)).toHaveLength(0);
     expect(
       batch.snapshot.issues.some((item) => item.kind === 'activation-blocked' && item.skillId === skill.id),
@@ -725,14 +730,14 @@ describe('native workspace skill adoption', () => {
       box.service.convertNativeSkill({ skillId: globalView.id, agentId: 'dsh', scopeKey: 'global' }),
     ).rejects.toMatchObject({ code: 'VALIDATION' });
 
-    // An Agent-owned project copy (agent-copy) keeps its informational behavior.
+    // A second physical copy is not the primary Home, so the legacy native conversion refuses it.
     const project = path.join(box.root, 'project-native-copy');
     await writeSkill(path.join(project, '.agents', 'skills'), 'acestep');
     const claudeCopy = await writeSkill(path.join(project, '.claude', 'skills'), 'acestep');
     const added = await box.service.addWorkspace({ path: project });
     const copySkill = added.snapshot.skills.find((item) => item.name === 'acestep')!;
     expect(added.snapshot.effective[copySkill.id]!['claude-code']![added.workspaceId]).toMatchObject({
-      via: 'agent-copy',
+      via: 'native',
     });
     await expect(
       box.service.convertNativeSkill({

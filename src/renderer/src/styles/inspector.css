@@ -1361,6 +1361,21 @@ code.insp-fact__value {
   color: var(--ink-3);
 }
 
+.insp-copy-meta {
+  display: inline-flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: -2px 0 2px 66px;
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.insp-fact {
+  flex-wrap: wrap;
+}
+
 .insp-location__actions {
   display: flex;
   flex-wrap: wrap;

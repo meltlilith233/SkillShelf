@@ -7,6 +7,7 @@ import {
   compareSkillNames,
   getBookmarkState,
   GLOBAL_SCOPE,
+  isInPlaceNative,
   scopeLabel,
   targetableAgents,
 } from '../lib/derive';
@@ -112,7 +113,7 @@ export function AllSkillsPicker({ open, onOpenChange, scopeKey, scopeName }: All
                         scopeName={scopeName}
                         state={state}
                         pending={pendingActivations.has(key) || pendingActivations.has(`adopt:${skill.id}`)}
-                        nativeOpensAdopt={skill.placement === 'in-place' && scopeKey === skill.ownerScope}
+                        nativeOpensAdopt={scopeKey === skill.ownerScope && isInPlaceNative(skill, state.effective)}
                         onActivate={() => toggleBookmarkActivation(skill, agent, scopeKey)}
                       />
                     );

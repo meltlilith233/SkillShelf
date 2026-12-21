@@ -38,10 +38,15 @@ export interface LinkTargetStatus {
 }
 
 /**
- * Classify a physical activation target against the canonical home. A target
- * counts as active only when it resolves to the Home as a directory link.
+ * Classify a physical activation target against the skill's home copies. A
+ * target counts as active only when it resolves to one of the copies as a
+ * directory link.
  */
-export async function classifyLinkTarget(targetPath: string, homePath: string): Promise<LinkTargetStatus> {
+export async function classifyLinkTarget(
+  targetPath: string,
+  homePaths: string | string[],
+): Promise<LinkTargetStatus> {
+  const homes = Array.isArray(homePaths) ? homePaths : [homePaths];
   let stat;
   try {
     stat = await fs.lstat(targetPath);
@@ -56,9 +61,11 @@ export async function classifyLinkTarget(targetPath: string, homePath: string): 
   }
   try {
     const resolved = await fs.realpath(targetPath);
-    const homeReal = await fs.realpath(homePath);
-    if (pathKey(resolved) === pathKey(homeReal)) {
-      return { status: 'active', message: '投影链接已验证。', resolvedTarget: resolved };
+    for (const homePath of homes) {
+      const homeReal = await fs.realpath(homePath).catch(() => null);
+      if (homeReal && pathKey(resolved) === pathKey(homeReal)) {
+        return { status: 'active', message: '投影链接已验证。', resolvedTarget: resolved };
+      }
     }
     return {
       status: 'blocked',

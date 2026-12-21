@@ -31,6 +31,7 @@ function nativeCell(via: EffectiveVia, homePath: string): EffectiveCell {
       workspaceId: via === 'native' ? 'media' : null,
       rank: 200,
       matchesHome: true,
+      matchedCopyPath: homePath,
     },
     presences: [],
     note: '',
@@ -48,7 +49,9 @@ function snapshotWith(input: {
   effective: EffectiveCell;
   globalEffective?: EffectiveCell;
   activations?: ActivationView[];
+  copies?: Array<{ path: string; displayPath: string; managed: boolean; originPath?: string; originDisplayPath?: string }>;
 }): Snapshot {
+  const primaryPath = input.effective.winner?.path ?? '/project/.agents/skills/film-review';
   return {
     skills: [
       {
@@ -63,6 +66,13 @@ function snapshotWith(input: {
         status: 'ready',
         statusLabel: '已就绪',
         updatedAt: '2026-01-01T00:00:00.000Z',
+        copies: input.copies ?? [
+          {
+            path: primaryPath,
+            displayPath: primaryPath,
+            managed: (input.placement ?? 'in-place') === 'managed',
+          },
+        ],
         duplicates: [],
         invocation: { readOnly: true, modelInvocable: null, userInvocable: null, note: '' },
       },
@@ -98,15 +108,34 @@ describe('matrix cell interactions', () => {
     expect(cell.tooltip).toContain('迁入 SkillShelf 受管库');
   });
 
-  it('keeps informational behavior for project copies but offers adoption for any in-place native skill', () => {
+  it('offers adoption for any in-place copy and keeps informational behavior for managed copies', () => {
     const copySnapshot = snapshotWith({
       id: 'ws-skill',
       ownerScope: 'media',
       placement: 'in-place',
-      effective: nativeCell('agent-copy', 'D:/project/.claude/skills/film-review'),
+      effective: nativeCell('native', 'D:/project/.claude/skills/film-review'),
       globalEffective: emptyCell(),
     });
     expect(getMatrixCellState(copySnapshot, 'ws-skill', dsh, 'media')).toMatchObject({
+      visual: 'native',
+      click: 'convert-native',
+    });
+
+    const managedSnapshot = snapshotWith({
+      id: 'ws-skill',
+      ownerScope: 'media',
+      placement: 'managed',
+      effective: nativeCell('native', 'D:/data/library/workspaces/media/film-review'),
+      globalEffective: emptyCell(),
+      copies: [
+        {
+          path: 'D:/data/library/workspaces/media/film-review',
+          displayPath: 'D:/data/library/workspaces/media/film-review',
+          managed: true,
+        },
+      ],
+    });
+    expect(getMatrixCellState(managedSnapshot, 'ws-skill', dsh, 'media')).toMatchObject({
       visual: 'native',
       click: 'native-info',
     });

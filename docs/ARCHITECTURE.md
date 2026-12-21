@@ -6,7 +6,7 @@
 
 SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态以本机文件系统为准，应用自身只持久化「意图」与少量审计历史：
 
-- 一个技能只有一个**本体 Home**；激活只增删 Agent 根目录里的链接投影。
+- 同名同归属是一条**技能记录**，名下可有多份**实体目录副本**（主份在前）；每份目录默认对直接读取它的 Agent 原生可见，内容各自保留；激活只增删 Agent 根目录里的链接投影。
 - **有效状态**从真实目录重新推导，不从操作返回值猜测。
 - 远端技能由**基线 Manifest**保护：只做可验证的替换；有本地改动就不静默覆盖。
 - 本地技能只发现与托管，不改写内容；既有链接被识别，不粗暴重建。
@@ -78,8 +78,8 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 
 | 不变量 | 代码中的保证 |
 | --- | --- |
-| **I1 单一本体** | 每个技能有一个权威 Home：全局技能位于 `library/`、本地发现/既有链接位置、全局 Agent 根目录中的原位目录或 `library/local/<技能名>`（全局原位技能仅在用户确认纳入管理后迁入 `library/local/<技能名>` 并写入 `localSkills`）；工作区技能通常是项目 Agent 目录中的原位目录，不复制、不搬移，只有用户显式确认纳入管理后才移入 `<data>/library/workspaces/<workspaceId>/<技能名>` 并由 `managedWorkspaceSkills` 记录（全局归属的原位技能纳入后迁入 `<data>/library/local/<技能名>` 并写入 `localSkills`）；原位置不保留真实目录，既有投影改指新 Home。全局与不同工作区允许同名技能，各自是独立实体；同一工作区/全局内的重复副本只保留一个 Home 并生成 `duplicate-local` 诊断。 |
-| **I2 投影式激活** | 启用创建指向 Home 的目录链接；停用只移除链接与记录。任何停用路径都不删除 Home；移除来源只删除其明确管理的远端副本；移除单个本地技能把当前 Home 目录移入 `<data>/trash` 回收站并清理激活记录，远端技能移除删除受管副本且不进入回收站。 |
+| **I1 技能与副本** | 同名同归属在技能库中是一条技能记录，名下可有多份实体目录（`SkillView.copies`，主份在前）：项目不同 Agent 根、全局根或受管库中的同名合法目录各算一份副本，各自保留内容，不合并、不同步、不比较、不覆盖。主份固定：受管记录 id 等于技能行 id 的副本优先，否则第一份原位副本，不因停用/启用切换。主份可在 `library/`、本地发现/既有链接位置、全局或项目 Agent 根目录中的原位目录或 `library/local/<技能名>`；其余副本在受管库使用 `<技能名>--<来源>` 目录名并以带 `skillId` 分组键的记录持久化。全局与不同工作区允许同名技能，各自是独立实体。 |
+| **I2 投影式激活** | 常规启用创建指向所选副本（该 Agent 在当前范围根目录对应的 `originPath`/同路径副本，否则主份）的目录链接；停用只移除链接与记录。停用原位可见时只把被点 Agent 直接读取的那份原位目录迁入受管库，同目录的其他读者随之停用并在回执中列出；重新启用按各自物化根写受管链接，不再往共享目录放回真实目录；任何停用路径都不删除目录内容；移除来源只删除其明确管理的远端副本；移除单个本地技能把该技能名下全部目录移入 `<data>/trash` 回收站并清理激活记录，远端技能移除删除受管副本且不进入回收站。 |
 | **I3 作用域语义** | 归属决定技能由谁管理与从哪里移除：范围书架只列出真正在该范围的技能（该范围有激活记录，或本体就在该范围文件里的原位技能），仅归属该范围而既未启用也不在该范围文件里的技能不上书架，只出现在「全部」视图。全局视图与工作区视图统一按「来源 / 本地」分组（`shelfSkillsForScope`）。技能可在任意范围启用；同一技能可同时在全局和多个工作区生效，各范围关系独立启停、互不迁移。同一 `(技能 × Agent)` 不能同时在全局和任何工作区生效：工作区目标与全局关系冲突，全局目标与任一工作区关系冲突；同范围直接拒绝（`CONFLICT`，带 `details.conflicts`），带 `replaceConflicts: true` 时先停用旧范围再启用新范围，失败/被占用回滚恢复旧范围。全局写入 Agent 全局根；工作区写项目根。工作区 context 合并项目根 + 全局根，按根 rank 排序；全局激活不能在工作区单独屏蔽，但可确认把该 Agent 从全局移到工作区启用。原位技能要启用到原位置以外的范围必须先 `adoptSkill`（否则 `VALIDATION`）。`effective` 对所有范围按真实根目录计算，工作区技能在其他范围不再固定不可用。 |
 | **I4 来源生命周期** | 本地技能只读托管、不参与刷新；远端技能由 `RemoteSkillRecord.manifest` 基线保护，刷新只更新 Home。 |
 | **I5 有效状态优先** | UI 的「已启用」由 `activations` 回读结果 + `effective` 推导；`getBookmarkState` 区分 `on / inherited / anomaly / native / blocked / off`，不拿意图冒充成功。 |
@@ -102,15 +102,15 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 ### `reconcileInternal` 的关键顺序
 
 0. **旧版工作区纳管恢复**：扫描占名之前处理 `library/local` 中带工作区激活的本地记录；`findWorkspaceRestoreTarget` 只在「仅被一个工作区、单个位于项目内的链接引用，且无全局激活」时给出唯一候选，`restoreAdoptedDirectory` 校验内容后把目录放回原项目位置并删除书库副本与旧记录。存在全局启用、多个工作区或链接不匹配等歧义时保留在全局书库，并维护 `workspace-adoption` issue（`restore-to-workspace` / `keep-in-global`；`keptInGlobal` 记录用户的保留选择）。`init` 另会把旧配置 `ignoredLocalSkills` 中仍存在的合法技能目录移入 `<data>/trash` 生成回收站记录；`reconcile` 先静默清理 `trash` 中目录已丢失或不再是目录的记录。
-1. **占名**：远端记录先占名（防止本地同名劫持远端技能），再加载 `localSkills` 持久记录（仅全局书库）。
+1. **占名**：远端记录先占名（防止本地同名劫持远端技能），再加载 `localSkills` 持久记录（仅全局书库；带 `skillId` 的其余受管副本并入同一条技能行）。
 2. **本地发现**：扫描 `~/.agents/skills` 与 `localDiscoveryDirs`，合法技能保留原位、只读、自动出现；不跟随符号链接越过发现根。默认目录本身是 DSH 的共享根，会按原目录内技能扫描；嵌套在其他 Agent 根内的自定义目录会跳过并生成 `local-dir-overlap`。
-3. **全局 Agent 根目录里的真实目录技能**：仅对 `scopeKey === 'global'` 的根，把直接位于根内的真实技能目录原位、只读地登记为全局归属的原位技能（`placement: 'in-place'`，id 为 `localSkillId(homePath)`）；不搬移、不复制、不建链接、不写 `localSkills`、不创建激活记录，也不改写根目录，能扫描该根的 Agent 直接原生可见。只有用户确认（停用某 Agent 的原生可见，或把技能启用到原位置以外的范围）时才经 `adoptSkill` 迁入 `<data>/library/local/<技能名>` 并写入 `localSkills`（`adoptedOrigin: 'global'`、`originPath`），原位置不留真实目录，既有投影改指新 Home。工作区根目录绝不执行这一步。
-3b. **工作区根目录里的真实目录技能**：只读索引为 `ownerScope = workspaceId` 的工作区技能，Home 就是项目里的原目录；不写入 `localSkills`、不复制进书库、不创建链接；原生位于根目录内的 Agent 由有效状态直接判定为 `via: 'native'`。同一工作区其他 Agent 根目录里的同名合法副本保留原位并记入 `skill.duplicates`，不改写也不合并。
-3c. **受管工作区本体**：`managedWorkspaceSkills` 记录（`adoptSkill` 纳入管理或 `convertNativeSkill` 产生）按 `ownerScope` 加载为工作区技能，`homePath` 位于 `<data>/library/workspaces/<workspaceId>/<技能名>`，不进入全局书库，也不由项目根扫描发现。记录沿用原技能 id；若目录缺失/非法或被加入 `ignoredLocalSkills`，移除记录并按需写 `invalid-skill` 诊断；若同名原位技能已占名（例如项目里重新放回同名目录），原位技能成为 Home，受管本体记入其 `duplicates` 并写 `duplicate-local` 诊断。加载顺序位于项目根索引之后、既有链接采纳之前。
-4. **Agent 根目录里的既有链接**：解析真实目标，并先遍历全部 `claimsById`（含全局与工作区受管技能）按 `homeRealPath` 找到本体所有者：指向同名技能 Home 的采纳为 `createdBy: 'existing'` 激活 target（工作区内即指向全局技能本体的既有链接；指向工作区技能 Home 的采纳为该工作区的既有激活），避免全局根里指向工作区技能本体的链接被重复登记成全局技能；指向未占名且合法的外部技能时，工作区链接生成工作区技能，全局链接生成全局本地技能。技能已不在库存的孤立记录清理时会保留有效或既有链接路径。
+3. **全局 Agent 根目录里的真实目录技能**：仅对 `scopeKey === 'global'` 的根，把直接位于根内的真实技能目录原位、只读地登记为全局归属的原位技能（`placement: 'in-place'`，id 为 `localSkillId(homePath)`）；不搬移、不复制、不建链接、不写 `localSkills`、不创建激活记录，也不改写根目录，能扫描该根的 Agent 直接原生可见。同名合法目录作为同一技能行下的其余副本（例如 `~/.dsh/skills/<名>` 与 `~/.agents/skills/<名>`）。只有用户确认（停用某 Agent 的原生可见，或把技能启用到原位置以外的范围）时才经 `adoptSkill` 把相应副本迁入 `<data>/library/local/<技能名>`（主份）或 `<技能名>--<来源>`（其余副本）并写入 `localSkills`（`adoptedOrigin: 'global'`、`originPath`），原位置不留真实目录，既有投影改指新 Home。工作区根目录绝不执行这一步。
+3b. **工作区根目录里的真实目录技能**：只读索引为 `ownerScope = workspaceId` 的工作区技能，先扫到的原位目录成为主份；不写入 `localSkills`、不复制进书库、不创建链接；原生位于根目录内的 Agent 由有效状态直接判定为 `via: 'native'`。同一工作区其他 Agent 根目录里的同名合法目录作为其余副本挂在同一技能行下（各自保留内容），不改写也不合并。
+3c. **受管工作区副本**：`managedWorkspaceSkills` 记录（`adoptSkill` 纳入管理或 `convertNativeSkill` 产生，按 `record.skillId ?? record.id` 分组）加载为对应工作区技能行下的受管副本，主份 `homePath` 位于 `<data>/library/workspaces/<workspaceId>/<技能名>`，其余副本位于 `<技能名>--<来源>`，不进入全局书库，也不由项目根扫描发现。记录沿用原技能 id；若目录缺失/非法或被加入 `ignoredLocalSkills`，只移除该条记录并按需写 `invalid-skill` 诊断；若同名原位技能已占名（例如项目里重新放回同名目录），原位目录成为其余副本并保留受管主份，按主份固定规则归一。加载顺序位于项目根索引之后、既有链接采纳之前。
+4. **Agent 根目录里的既有链接**：解析真实目标，并先遍历全部 `claimsById` 的 `copies` 按 `homeRealPath` 找到副本所有者：指向任一副本的链接采纳为 `createdBy: 'existing'` 激活 target，避免全局根里指向工作区技能副本的链接被重复登记成全局技能；指向未占名且合法的外部技能时，工作区链接生成工作区技能，全局链接生成全局本地技能。指向同名其他位置的链接记入 `duplicates` 并写 `duplicate-local` 诊断。技能已不在库存的孤立记录清理时会保留有效或既有链接路径。
 5. **远端状态**：逐个技能比较 Home Manifest 与基线；检测本地改动/上游变化，更新 `drifted`、`conflict`、`update-failed`、`upstream-removed` 等状态并同步 issue。
 6. **激活验证**：逐 target 回读 `active | missing | blocked`；缺失的 target 从记录剔除（`app` 创建的悬空链接一并清理），记录没有剩余 target 时删除记录并关闭 issue；仍有 target 时关系为 `active`（全部生效）、`partial`（部分投影未生效）或 `blocked`（投影被阻塞），只有 `partial` / `blocked` 保留 `activation-blocked` issue（动作为 `retry-activation` / `forget-activation`）。技能已不在库存的孤立记录静默清理（含 `app` 创建的悬空链接与相关 issue），不生成 issue。
-7. **有效状态**：对每个 skill × agent × scope，读取当前 context 的真实根目录条目（投影、原生技能、未纳管技能、占位物、坏链），经适配器优先级得到 winner，输出 `available | shadowed | blocked | inconsistent | not-visible` 与 `via`；workspace 的 `available` 可以是继承全局的 `via: 'global'`，也可以来自工作区激活的 `via: 'workspace'`。工作区技能在所属工作区的项目根里命中同名合法未纳管副本时，输出 `visible: true`、`available` 与 `via: 'agent-copy'`（winner 为该 Agent 直接读取的副本，不写 shadowedBy）；全局书库技能遇到同名副本仍为 `shadowed`。同一根内策略冲突或来源不明时可得到 `inconsistent`。
+7. **有效状态**：对每个 skill × agent × scope，读取当前 context 的真实根目录条目（投影、原生技能、未纳管技能、占位物、坏链），与技能名下全部副本的 `homeRealPath` 比对后经适配器优先级得到 winner，输出 `available | shadowed | blocked | inconsistent | not-visible` 与 `via`（`native` / `global` / `workspace` / `other` / `none`），命中的副本记在 presence 的 `matchedCopyPath`；workspace 的 `available` 可以是继承全局的 `via: 'global'`，也可以来自工作区激活的 `via: 'workspace'`。工作区技能名下的同名合法目录都属于该技能的副本，Agent 直接读自己根里那份即为 `native`；不属于该技能的其他同名项才使全局书库技能落入 `shadowed`。同一根内策略冲突或来源不明时可得到 `inconsistent`。
 8. **裁剪与落盘**：issues 80（resolved 30）；`write-file-atomic` 保存配置；必要时递增 `revision` 并广播。
 
 发现类诊断 `invalid-skill | duplicate-local | adoption-failed | local-dir-overlap | config-recovered` 保存在快照并在设置页以诊断列表呈现；它们不伪装成需要用户立即决策的阻塞项。
@@ -125,44 +125,45 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 
 ### 启用
 
-1. 校验顺序：若该技能在目标范围已原位可见（`native` / `agent-copy`）直接返回成功且不写链接；若技能是原位技能且目标范围不是 `ownerScope`，抛出 `VALIDATION`（提示先纳入管理）；若同一 `(skill × agent)` 在相对的范围已有关系（工作区目标查全局关系，全局目标查所有工作区关系）且未带 `replaceConflicts`，抛出 `CONFLICT`（`details.conflicts` 列出旧范围）；带 `replaceConflicts: true` 时逐个停用旧范围关系，再在新范围启用，停用、启用抛错或被占用时回滚并恢复旧范围，成功后生成带 `movedFromScopeKeys` 的移动撤销条目。随后在 `target skill × agent × scope` 上解析可物化根（同 Agent 内 rank 小优先；工作区优先项目根，否则回退全局根）。同一技能可以对不同 Agent 在不同范围独立启用。
-2. 目标路径为 `<root>/<skill.name>`。如已是当前 Home 的链接，则采纳现有链接而非重建。
+1. 校验顺序：若该技能在目标范围已原位可见（`native`）直接返回成功且不写链接；若技能主份是原位技能且目标范围不是 `ownerScope`，抛出 `VALIDATION`（提示先纳入管理）；若同一 `(skill × agent)` 在相对的范围已有关系（工作区目标查全局关系，全局目标查所有工作区关系）且未带 `replaceConflicts`，抛出 `CONFLICT`（`details.conflicts` 列出旧范围）；带 `replaceConflicts: true` 时逐个停用旧范围关系，再在新范围启用，停用、启用抛错或被占用时回滚并恢复旧范围，成功后生成带 `movedFromScopeKeys` 的移动撤销条目。随后在 `target skill × agent × scope` 上解析可物化根（同 Agent 内 rank 小优先；工作区优先项目根，否则回退全局根）。同一技能可以对不同 Agent 在不同范围独立启用。
+2. 目标路径为 `<root>/<skill.name>`；链接目标按「该 Agent 在当前范围根目录对应的 `originPath` 或同路径副本，否则主份」选定。如已是本技能任一副本的链接，则采纳现有链接而非重建。
 3. 目标不存在 → 创建原子链接 → 回读 realpath 与可读性；成功则创建/更新关系记录。
-4. 目标被其他内容占用 → **不覆盖**，返回 `blocked`、`verified: false`，写 `activation-blocked` issue。工作区技能遇到 Agent 自带同名合法副本时只返回 `blocked` 与无需启用的说明，不写关系记录或 issue。
+4. 目标被其他内容占用 → **不覆盖**，返回 `blocked`、`verified: false`，写 `activation-blocked` issue。同名位置上是本技能另一份原位副本时只返回无需启用的说明，不写关系记录或 issue。
 5. 一个 Agent 可能有多个既有 target（例如 DSH 的 `.dsh` 与 `.agents`）；已有关系启用时补齐缺失 target，不破坏已生效 target。
 
 ### 停用
 
-1. 找出记录中的 targets 以及各相关根内的同名链接；只处理指向该 Home 的链接。
-2. 若目标是 Home 本身（原生实体目录），不删除它，返回拒绝并提示先把本体纳入受管库（UI 的 `adopt-stop` 确认框调用 `adoptSkill` 完成迁移与停用）。
+1. 找出记录中的 targets 以及各相关根内的同名链接；只处理指向该技能任一副本的链接。
+2. 若目标位置是技能副本的原位实体目录，不删除它，返回拒绝并提示先把这份目录纳入受管库（UI 的 `adopt-stop` 确认框调用 `adoptSkill` 完成迁移与停用）。
 3. 成功移除链接后删除关系记录；即使目标被外部内容占用，也不触碰占用者，只清理记录并给出 outcome。之后 `scan` 会按真实状态重新呈现。
 
 `ActivationResult.outcome` 为 `active | inactive | partial | broken | blocked`；`verified` 只在完全成功（active/inactive）时为 true。撤销令牌只对实际变更生成，保存在内存（最多 20 条），执行反向操作且不再生成新令牌；重启失效。移动条目（带 `movedFromScopeKeys`）的撤销会停用新范围、恢复旧范围，失败回滚。启停/撤销的 UI toast 一律使用结果消息。
 
 ### 纳入管理与原位技能
 
-`adoptSkill({ skillId, agentId? })` 把一个原位技能纳入受管库，按 `skill.ownerScope` 分流：
+`adoptSkill({ skillId, agentId? })` 把一个原位副本纳入受管库，按 `skill.ownerScope` 分流：
 
-- 全局归属的原位技能：本体迁入 `<data>/library/local/<技能名>`，写入 `localSkills`（`adoptedOrigin: 'global'`、`originPath`）。
-- 工作区归属的原位技能：本体迁入 `<data>/library/workspaces/<workspaceId>/<技能名>`，写入 `managedWorkspaceSkills`（保留 `ownerScope` 与 `skill.id`，写入 `originPath`）。
+- 带 `agentId` 时，取该 Agent 在 `ownerScope` 实际直接读取的全部原位副本（`presence.kind === 'native'` 的副本）；不带时取主份（须为原位副本）。
+- 全局副本：主份迁入 `<data>/library/local/<技能名>`，其余副本迁入 `<data>/library/local/<技能名>--<来源>`，写入 `localSkills`（`adoptedOrigin: 'global'`、`originPath`；其余副本记录带 `skillId: 技能行 id`）。
+- 工作区副本：主份迁入 `<data>/library/workspaces/<workspaceId>/<技能名>`，其余副本迁入 `<data>/library/workspaces/<workspaceId>/<技能名>--<来源>`，写入 `managedWorkspaceSkills`（保留 `ownerScope` 与 `skill.id`，写入 `originPath`；其余副本记录带 `skillId`）。
 
-迁移时先收集指向旧 Home 的投影链接；带 `agentId` 时该 Agent 的投影移除（停用原位可见），其余投影改指新 Home；任一步失败把本体与链接滚回原状。成功后登记内存撤销令牌（`nativeUndoEntries`，与其他撤销共用 20 条上限）；`undo` 优先匹配该表：要求原位置空闲，把本体迁回、投影改回、删除记录并重新核对；原位置被占用或受管目录已变化时拒绝且保持托管状态。`removeSkills` 移除这类受管技能时会把当前受管 Home 移入回收站，并在回收站记录里保留 `managedKind` 与 `originPath` 等信息；`convertNativeSkill` 产生的记录没有 `originPath`，移除时同样进入回收站并以 `managedKind: 'workspace'` 恢复原 ID 与受管记录。
+迁移时先收集指向每份被迁入副本的投影链接；带 `agentId` 时该 Agent 在 `ownerScope` 的投影移除，其余 Agent 的投影改指对应新目录（共享同一目录且没有自己生效投影的 Agent 一起停用，结果 `stoppedAgents` 按实际受影响名单回执）；任一步失败把已移动的目录与链接全部滚回原状。成功后登记内存撤销令牌（`nativeUndoEntries`，条目带本次迁入的全部副本与记录 id）；`undo` 优先匹配该表：要求全部原位置空闲，把目录迁回、投影改回、删除对应记录并重新核对；原位置被占用或受管目录已变化时拒绝且保持托管状态。`removeSkills` 移除这类受管技能时会把该技能名下全部目录移入回收站，并在回收站记录里保留主目录信息与 `extraCopies`（含 `managedKind`、`recordId`、`originPath` 与各自描述/调用策略）；`convertNativeSkill` 产生的记录没有 `originPath`，移除时同样进入回收站并以 `managedKind: 'workspace'` 恢复原 ID 与受管记录。
 
-`convertNativeSkill({ skillId, agentId, scopeKey })` 是更早的原生工作区托管接口（后端与单测保留）：仅当技能归属该工作区、目标 Agent 在该工作区的 cell 为 `available` 且 `via: 'native'`（`winner.matchesHome`）时受理；全局技能、`agent-copy`、已启用或未启用格返回 `VALIDATION`/`CONFLICT`。它同样校验本体是实体目录且 `path.join(root.rootPath, skill.name)` 等于 `realpath(home)`，经 `relocateSkillHome` 迁入受管库并改写投影，写 `managedWorkspaceSkills`（无 `originPath`）；结果 `outcome: 'inactive'`、`verified` 依据回读，失败回滚，可撤销。当前 UI 的行内原生书签、矩阵 `click: 'convert-native'` 格与跨范围启用统一走 `adoptSkill` 的 `adopt-stop` / `adopt-enable` 流程，不再从界面调用 `convertNativeSkill`。
+`convertNativeSkill({ skillId, agentId, scopeKey })` 是更早的原生工作区托管接口（后端与单测保留）：仅当技能归属该工作区、目标 Agent 在该工作区的 cell 为 `available` 且 `via: 'native'` 且 winner 命中的是主份时受理；全局技能、其余副本、已启用或未启用格返回 `VALIDATION`/`CONFLICT`。它同样校验本体是实体目录且 `path.join(root.rootPath, skill.name)` 等于 `realpath(home)`，经 `relocateSkillHome` 迁入受管库并改写投影，写 `managedWorkspaceSkills`（无 `originPath`）；结果 `outcome: 'inactive'`、`verified` 依据回读，失败回滚，可撤销。当前 UI 的行内原生书签、矩阵 `click: 'convert-native'` 格与跨范围启用统一走 `adoptSkill` 的 `adopt-stop` / `adopt-enable` 流程，不再从界面调用 `convertNativeSkill`。
 
 激活 toast 的描述同时给出上下文（技能 · Agent · 作用域）、回读后 relation targets 的实际 `displayPath`（启用为「写入 …」，停用为「移除 …」）以及 Agent 声明的 `effectiveWhen`，让用户在一步操作后可以直接读到影响面和生效时机；纳入管理与跨范围启用的 toast 还给出本体新旧路径，并提供可回滚的撤销。
 
 ### 有效状态（Effective）
 
 - 由 `computeEffective` 在每个 context（全局或某工作区）真实扫描 Agent 根目录；先看项目根，再看全局根（按 rank 合并）。
-- 优先级高的位置存在同名条目时，低优先级同名条目为 **shadowed**（全局书库技能被同名副本覆盖）；工作区技能命中 Agent 自身项目根里的同名合法技能副本时为 **available** + `via: 'agent-copy'`（书签与矩阵显示「自带」，不创建投影、不计入需留意）；目标被其他名称/非技能内容占用为 **blocked**；链接损坏或命名冲突等可产生 **inconsistent**；没有任何 entry 为 **not-visible**。
-- `presence` 区分：`projection`（本应用链接）、`native`（Agent 目录里的真实目录技能）、`unmanaged-skill`、`blocker`、`broken-link` 等，用于解释 winner 与 `via`。
+- 优先级高的位置存在同名条目时，低优先级同名条目为 **shadowed**（全局书库技能被不由其副本提供的同名项覆盖）；Agent 根里的同名合法目录属于该技能名下的副本，直接读取时为 **available** + `via: 'native'`（presence 的 `matchedCopyPath` 标出所读副本，不创建投影、不计入需留意）；目标被其他名称/非技能内容占用为 **blocked**；链接损坏或命名冲突等可产生 **inconsistent**；没有任何 entry 为 **not-visible**。
+- `presence` 区分：`projection`（本应用链接）、`native`（Agent 目录里的真实目录副本）、`unmanaged-skill`、`blocker`、`broken-link` 等，用于解释 winner 与 `via`。
 - 激活关系存在而实际不可见/被遮蔽/阻塞时，书签显示异常（琥珀）或 warning，不声称已生效；点击矩阵格显示说明；检查器不展示派生的冲突/遮蔽/阻塞卡片，「需要留意」只列出持久化的 open issue。
 - 调用策略（`disable-model-invocation` / `user-invocable`）只从 `SKILL.md` 解析为只读元数据并随记录保存，与激活状态正交；检查器不展示调用策略。
 
 ### 检查器与 UI 派生
 
-`src/renderer/src/lib/derive.ts` 是 UI 侧唯一派生层：书签状态、矩阵 cell、派生注意力项、分组 issue 摘要、收据排序/格式化等都从这里输出；`ownedSkillsForScope` 列出归属某范围的技能，`shelfSkillsForScope` 决定各范围书架（该范围有激活记录，或本体就在该范围文件里），`globallyEnabledSkills` 列出全局启用的技能，`inheritedGlobalSkillsForScope` 给出工作区顶部提示要排除已显示在当前书架的技能；`summarizeSkillEverywhere` 跨全部范围汇总单个技能的启用与需留意状态，供「全部」视图的筛选、分组统计与排序使用；`conflictingRelationsFor` 找出同一 `(技能 × Agent)` 在相对范围的关系，`activeScopesFor` / `skillScopeText` 由实际激活关系推导技能当前生效的范围。当前范围视图由 `App` 的 `scopeKey` 状态驱动（顶部单选，默认 `global`，「全部」页为常量 `ALL_SCOPE`），传给库存、命令面板与检查器；`ALL_SCOPE` 不是真实作用域，书签/矩阵/范围摘要一律不接收它。矩阵 cell 为每列一个范围分别计算 `getMatrixCellState`：自身关系按 `active / partial / warning / anomaly / blocked` 呈现；未启用但存在全局关系的工作区格为 `inherited / inherited-warning / anomaly` 且 `click: 'move'`；原位技能在所属范围原生可见为 `native` + `click: 'convert-native'`（其他情况或 `agent-copy` 为 `native-info`）。UI 的 `on / inherited / anomaly / native / blocked / off` 与矩阵 cell 共用有效状态，不另起一套判断；`native` 书签与矩阵格按 `effective.via === 'agent-copy'` 区分「自带」与「原生」标签及文案。`Inspector` 只渲染头部身份、当前状态、「需要留意」（仅当 `snapshot.issues` 中存在该技能的 open issue 时出现，按钮来自 `issue.actions`）、按作用域 × Agent 排列的生效范围矩阵（含可展开的「图例与说明」）以及默认收起的「位置与来源」（本体目录、远端来源/版本与打开所在文件夹）；不渲染派生的冲突/遮蔽/阻塞卡片、冲突路径的 `openPath`、调用策略、重复副本或诊断，这些派生状态只体现在矩阵格的警示与悬停提示中；界面中只有检查器以 `kind: 'skill'` 打开技能本体目录，其他页面按需以 `data`、`default-local`、`local-dir`、`workspace` 打开数据目录、默认本地目录、已配置本地目录与工作区，没有界面以 `conflict` 调用 `openPath`。App 集中处理 `flowDialog` 三类确认：`adopt-stop`（停用原位可见）、`adopt-enable`（原位技能跨范围启用，先纳入管理再启用，可同时处理已有冲突）、`move`（跨范围移动，带 `replaceConflicts`）；确认框列出本体新旧路径、旧/新范围与影响面，结果 toast 提供撤销，失败在框内显示错误。任何改激活语义的后端变更都需要同步更新该派生与对应 E2E。
+`src/renderer/src/lib/derive.ts` 是 UI 侧唯一派生层：书签状态、矩阵 cell、派生注意力项、分组 issue 摘要、收据排序/格式化等都从这里输出；`ownedSkillsForScope` 列出归属某范围的技能，`shelfSkillsForScope` 决定各范围书架（该范围有激活记录，或本体就在该范围文件里），`globallyEnabledSkills` 列出全局启用的技能，`inheritedGlobalSkillsForScope` 给出工作区顶部提示要排除已显示在当前书架的技能；`summarizeSkillEverywhere` 跨全部范围汇总单个技能的启用与需留意状态，供「全部」视图的筛选、分组统计与排序使用；`conflictingRelationsFor` 找出同一 `(技能 × Agent)` 在相对范围的关系，`activeScopesFor` / `skillScopeText` 由实际激活关系推导技能当前生效的范围。当前范围视图由 `App` 的 `scopeKey` 状态驱动（顶部单选，默认 `global`，「全部」页为常量 `ALL_SCOPE`），传给库存、命令面板与检查器；`ALL_SCOPE` 不是真实作用域，书签/矩阵/范围摘要一律不接收它。矩阵 cell 为每列一个范围分别计算 `getMatrixCellState`：自身关系按 `active / partial / warning / anomaly / blocked` 呈现；未启用但存在全局关系的工作区格为 `inherited / inherited-warning / anomaly` 且 `click: 'move'`；原位技能在所属范围命中的是某份原位副本时为 `native` + `click: 'convert-native'`（其余原生或受管副本为 `native-info`；`isInPlaceNative` 通过 `copies` 与 `matchedCopyPath` 判断）。UI 的 `on / inherited / anomaly / native / blocked / off` 与矩阵 cell 共用有效状态，不另起一套判断；不存在「自带副本」状态。`nativeStopImpact` 计算停用某个 Agent 的原位可见会一起停用哪些共用同一目录的 Agent，`readersForCopy` 列出直接读取某份副本的 Agent。`Inspector` 只渲染头部身份、当前状态、「需要留意」（仅当 `snapshot.issues` 中存在该技能的 open issue 时出现，按钮来自 `issue.actions`）、按作用域 × Agent 排列的生效范围矩阵（含可展开的「图例与说明」）以及默认收起的「位置与来源」（逐份列出全部副本目录、受管/原位与原位置、直接读取它们的 Agent，多份时显示固定说明；远端来源/版本与打开所在文件夹）；不渲染派生的冲突/遮蔽/阻塞卡片、冲突路径的 `openPath`、调用策略、重复副本诊断，这些派生状态只体现在矩阵格的警示与悬停提示中；界面中只有检查器以 `kind: 'skill'` 打开技能本体目录，其他页面按需以 `data`、`default-local`、`local-dir`、`workspace` 打开数据目录、默认本地目录、已配置本地目录与工作区，没有界面以 `conflict` 调用 `openPath`。App 集中处理 `flowDialog` 三类确认：`adopt-stop`（停用原位可见）、`adopt-enable`（原位技能跨范围启用，先纳入管理再启用，可同时处理已有冲突）、`move`（跨范围移动，带 `replaceConflicts`）；确认框列出本体新旧路径、旧/新范围与影响面，结果 toast 提供撤销，失败在框内显示错误。任何改激活语义的后端变更都需要同步更新该派生与对应 E2E。
 
 ## 6. 远端来源与刷新状态机
 
@@ -209,13 +210,13 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 
 ### 批量启停与移除
 
-- `setBatchActivation` 对 `skill × agent` 逐项执行启用或停用并一次回读验证：启用跳过已有 active 关系、原生可见（技能副本就在该 Agent 扫描目录中）、工作区技能的项目自带同名副本（`via: 'agent-copy'`）、同一 `(技能 × Agent)` 已在相对范围启用的冲突项（工作区目标已有全局关系，全局目标已有任一工作区关系，跳过并提示旧范围），以及原位技能跨范围项（提示先纳入管理）；停用跳过未启用的项。目标被占用记为跳过并附原因，单项异常不影响其余项；每个结果带 `ok | skipped | failed` 与验证后消息。工作区视图批量作用域固定为当前工作区，全局视图可选作用域；批量 Agent 默认不选。
-- `removeSkills` 逐项移除技能：远端技能校验本地改动（`includeLocalChanges` 未确认时跳过）与被占用/部分阻塞的投影，清理应用创建的链接与激活记录、保留非应用创建的既有链接、删除受管副本，来源记录与仓库目录保留以便重新收录，不进入回收站；本地技能（全局/工作区原位与受管记录）先校验 Home 真实存在，用 `relocateSkillHome` 把当前 Home 移入 `<data>/trash/<entryId>--<技能名>`，再清理该技能的全部激活记录、删除 `localSkills` / `managedWorkspaceSkills` 记录、关闭 issue，并写入 `trash` 记录（保留 `skillId`、原位置、`managedKind`、`originPath`、`adoptedOrigin`、`keptInGlobal` 以便恢复）；后段失败会把目录移回原位置。回执对本地技能给出 `trashId` / `trashPath` / `trashDisplayPath`。每项独立回执，失败不改动其它项；不再向 `ignoredLocalSkills` 追加路径。
+- `setBatchActivation` 对 `skill × agent` 逐项执行启用或停用并一次回读验证：启用跳过已有 active 关系、原生可见（该 Agent 直接读取技能名下任一原位副本）、同一 `(技能 × Agent)` 已在相对范围启用的冲突项（工作区目标已有全局关系，全局目标已有任一工作区关系，跳过并提示旧范围），以及原位技能跨范围项（提示先纳入管理）；停用跳过未启用的项。目标被占用记为跳过并附原因，单项异常不影响其余项；每个结果带 `ok | skipped | failed` 与验证后消息。工作区视图批量作用域固定为当前工作区，全局视图可选作用域；批量 Agent 默认不选。
+- `removeSkills` 逐项移除技能：远端技能校验本地改动（`includeLocalChanges` 未确认时跳过）与被占用/部分阻塞的投影，清理应用创建的链接与激活记录、保留非应用创建的既有链接、删除受管副本，来源记录与仓库目录保留以便重新收录，不进入回收站；本地技能（全局/工作区原位与受管记录）先把名下全部目录逐份用 `relocateSkillHome` 移入 `<data>/trash/<entryId>--<技能名>`（其余副本追加 `--2`、`--3` 后缀并写入 `extraCopies`），再清理该技能的全部激活记录、删除对应的 `localSkills` / `managedWorkspaceSkills` 记录（按 `id` 与 `skillId` 分组键）、关闭 issue，并写入 `trash` 记录（保留 `skillId`、主目录原位置、`managedKind`、`originPath`、`adoptedOrigin`、`keptInGlobal` 与其余目录的信息以便恢复）；任一目录移动或收尾失败会把已移动的目录全部移回原位置。回执对本地技能给出 `trashId` / `trashPath` / `trashDisplayPath`。每项独立回执，失败不改动其它项；不再向 `ignoredLocalSkills` 追加路径。
 
 ### 回收站
 
-- `restoreTrashEntry` 校验条目字面路径严格位于 `<data>/trash` 内、`lstat` 为真实目录且 realpath 仍严格位于回收站内、工作区归属仍注册、原位置空闲且同归属没有同名技能；然后把目录移回原位置。若原位置在数据目录内且父目录缺失会先补建父目录；数据目录外父目录缺失时拒绝恢复。受管本地/工作区技能按记录中的 `managedKind` 重新写入 `localSkills` / `managedWorkspaceSkills`（沿用原技能 ID 与原受管 Home）；原位技能由后续扫描重新发现。恢复同时移除当前回收站条目，并清除 `ignoredLocalSkills` 命中的原位置与恢复位置；不恢复原激活关系或链接，扫描后确认是否重新出现在技能库并在消息中说明。
-- `deleteTrashEntry` 与 `emptyTrash` 先校验字面路径严格位于 `<data>/trash` 内；条目存在时拒绝非目录条目（如目录链接、文件），并校验 realpath 仍严格位于回收站内后才用 `removeManagedHome` 删除对应目录；目录已缺失的条目仍清理记录。`emptyTrash` 保留校验或删除失败的条目并在消息中列出原因。
+- `restoreTrashEntry` 校验条目及其 `extraCopies` 的字面路径严格位于 `<data>/trash` 内、`lstat` 为真实目录且 realpath 仍严格位于回收站内、工作区归属仍注册、全部原位置空闲且同归属没有同名技能；然后把目录移回原位置。若原位置在数据目录内且父目录缺失会先补建父目录；数据目录外父目录缺失时拒绝恢复。受管本地/工作区副本按记录中的 `managedKind` 与 `recordId` 重新写入 `localSkills` / `managedWorkspaceSkills`（沿用原技能 ID 与原受管目录；其余副本记录带 `skillId` 分组键）；原位目录由后续扫描重新发现。恢复同时移除当前回收站条目，并清除 `ignoredLocalSkills` 命中的原位置；不恢复原激活关系或链接，扫描后确认是否重新出现在技能库并在消息中说明。
+- `deleteTrashEntry` 与 `emptyTrash` 先校验条目及其 `extraCopies` 的字面路径严格位于 `<data>/trash` 内；条目存在时拒绝非目录条目（如目录链接、文件），并校验 realpath 仍严格位于回收站内后才用 `removeManagedHome` 删除对应目录；目录已缺失的条目仍清理记录。`emptyTrash` 保留校验或删除失败的条目并在消息中列出原因。
 - `trash` 记录持久化在 `config.json`；`Snapshot.trash` 按 `removedAt` 倒序输出。
 
 ### 移除来源
@@ -276,8 +277,8 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 
 ## 13. 测试与验证
 
-- **单元**：`tests/unit/github.test.ts`（引用解析、refs 最长匹配、校验）、`tests/unit/skills.test.ts`（frontmatter、限制、Manifest、路径安全）、`tests/unit/paths.test.ts`、`tests/unit/attention-actions.test.ts`（冲突处理动作）、`tests/unit/native-cell.test.ts`（任意原位技能在所属范围的原生矩阵格为 `convert-native`、继承全局格为 `move`、`agent-copy` 区分）与 `tests/unit/scope-shelf.test.ts`（范围书架只收该范围有激活记录或本体在该范围文件里的技能、跨范围摘要）。
-- **集成**：`tests/integration/local-activation.test.ts` 用临时 home/Agent 目录验证发现、adoption、启停、undo、继承/遮蔽、工作区/自定义 Agent、本地目录与移除；`tests/integration/workspace-skills.test.ts` 覆盖工作区归属、自带副本、原位纳入管理与托管迁移/撤销/占用回滚/移除保留；`tests/integration/multi-scope.test.ts` 覆盖多范围独立、同 Agent 冲突拒绝与 `replaceConflicts` 一步迁移及撤销、原位技能跨范围先纳入管理、批量冲突/跨范围跳过回执；`tests/integration/unified-scope.test.ts`、`source-catalog-batch.test.ts` 与 `recycle-bin.test.ts` 覆盖统一书架、来源目录/批量操作、本地技能进回收站、恢复原位置与受管记录、占用/工作区移除拒绝、彻底删除/清空、回收站外路径与链接逃逸拒绝及旧忽略项迁移；`tests/integration/remote-refresh.test.ts` 用真实 `git` 的本地仓库夹具验证预览、安装、刷新、drift/conflict、缓存回退、无效更新、上游移除、拉取失败与移除保护。测试不得接触真实用户目录。
+- **单元**：`tests/unit/github.test.ts`（引用解析、refs 最长匹配、校验）、`tests/unit/skills.test.ts`（frontmatter、限制、Manifest、路径安全）、`tests/unit/paths.test.ts`、`tests/unit/attention-actions.test.ts`（冲突处理动作）、`tests/unit/native-cell.test.ts`（原位副本在所属范围的矩阵格为 `convert-native`、继承全局格为 `move`、受管副本为 `native-info`）、`tests/unit/native-stop.test.ts`（停用原位可见时一起停用的 Agent 名单与副本读者）与 `tests/unit/scope-shelf.test.ts`（范围书架只收该范围有激活记录或本体在该范围文件里的技能、跨范围摘要）。
+- **集成**：`tests/integration/local-activation.test.ts` 用临时 home/Agent 目录验证发现、adoption、启停、undo、继承/遮蔽、工作区/自定义 Agent、本地目录与移除；`tests/integration/workspace-skills.test.ts` 覆盖工作区归属、同名多份目录、原位纳入管理与托管迁移/撤销/占用回滚/移除保留；`tests/integration/multi-copy.test.ts` 覆盖分副本停用与接回、共享目录一起停用与回执、全局共享根停用/撤销、多目录移除与整组恢复；`tests/integration/multi-scope.test.ts` 覆盖多范围独立、同 Agent 冲突拒绝与 `replaceConflicts` 一步迁移及撤销、原位技能跨范围先纳入管理、批量冲突/跨范围跳过回执；`tests/integration/unified-scope.test.ts`、`source-catalog-batch.test.ts` 与 `recycle-bin.test.ts` 覆盖统一书架、来源目录/批量操作、本地技能进回收站、恢复原位置与受管记录、占用/工作区移除拒绝、彻底删除/清空、回收站外路径与链接逃逸拒绝及旧忽略项迁移；`tests/integration/remote-refresh.test.ts` 用真实 `git` 的本地仓库夹具验证预览、安装、刷新、drift/conflict、缓存回退、无效更新、上游移除、拉取失败与移除保护。测试不得接触真实用户目录。
 - **E2E**：`tests/e2e/*.spec.ts` 通过 Playwright `_electron` 启动真实 Electron、隔离环境、真实链接与 Git 夹具：`smoke`（首屏/启停/撤销/检查器、本地技能移除进回收站/恢复/彻底删除、原位技能跨范围纳入）、`catalog-flow`（完整来源目录补录、按来源分组库存与批量启停/移除）、`scope-flow`（顶部范围视图、工作区启用全局技能后的书架呈现与确认纳入、继承书签迁移与撤销、矩阵按范围独立启停、`adopt-stop` 与原位跨范围 `adopt-enable` 及撤销、技能在全局与工作区分别启用时同时出现在两个书架）、`all-view`（未启用的技能只出现在「全部」页、行内无书签、在检查器矩阵里启用）、`agent-registry`（设置页 Agent 注册表默认单行折叠、按需展开说明与验证级别、生效时机、根目录或自定义目录，未探测提示，共用物化方式只在页脚说明一次，并覆盖添加自定义 Agent）、`settings-flow`（主题持久化、本地发现目录与自定义 Agent 闭环）、`interaction-flow`（键盘搜索、命令面板、窄窗检查器抽屉与 Esc）、`window-tray`（窗口控制与关闭到托盘偏好）、`desktop-flow`（工作区书架、全部视图与全技能选择器、纳入管理与回收站移除）、`remote-flow`（远端预览、安装、刷新、冲突、漂移保护与移除）、`large-shelf`（500 技能虚拟化、滚动、搜索与启停）、`adopt-upstream`（采用上游前弹确认框，取消保留本地改动，确认后覆盖并关闭 issue）。
 - **打包冒烟**：`scripts/verify-packaged.mjs` 对 `release/win-unpacked/SkillShelf.exe` 或已安装的 `SkillShelf.exe` 运行隔离沙箱校验（`app.isPackaged`、首屏、真实链接、关闭到托盘）。
 - **性能**：`scripts/benchmark.mjs` 用 500 技能/5 Agent 沙箱测启动与搜索；不进入 `npm run verify`，手动运行 `npm run benchmark`。

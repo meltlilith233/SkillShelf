@@ -113,6 +113,11 @@ export interface ActivationRecord {
 
 export interface LocalSkillRecord {
   id: string;
+  /**
+   * Skill row this record belongs to when it is an extra managed copy.
+   * Absent means the record is the row's primary copy (`id` is the row id).
+   */
+  skillId?: string;
   name: string;
   description: string;
   homePath: string;
@@ -138,6 +143,11 @@ export interface LocalSkillRecord {
  */
 export interface ManagedWorkspaceSkillRecord {
   id: string;
+  /**
+   * Skill row this record belongs to when it is an extra managed copy.
+   * Absent means the record is the row's primary copy (`id` is the row id).
+   */
+  skillId?: string;
   ownerScope: string;
   name: string;
   description: string;
@@ -155,6 +165,24 @@ export interface ManagedWorkspaceSkillRecord {
 
 export interface SettingsRecord extends SettingsView {
   localDiscoveryDirs: string[];
+}
+
+/** An additional directory belonging to the same removed skill. */
+export interface TrashExtraCopyRecord {
+  trashPath: string;
+  originalHomePath: string;
+  managedKind?: 'local' | 'workspace';
+  /** Managed record id to re-register when this copy lived in the library. */
+  recordId?: string;
+  originPath?: string;
+  adoptedOrigin?: 'global';
+  keptInGlobal?: boolean;
+  description: string;
+  invocation: {
+    modelInvocable: boolean | null;
+    userInvocable: boolean | null;
+    note: string;
+  };
 }
 
 /** A local skill directory moved off the shelf into the application recycle bin. */
@@ -179,6 +207,8 @@ export interface TrashEntryRecord {
   originPath?: string;
   adoptedOrigin?: 'global';
   keptInGlobal?: boolean;
+  /** Further directories of a skill that had more than one physical copy. */
+  extraCopies?: TrashExtraCopyRecord[];
 }
 
 export interface ConfigState {

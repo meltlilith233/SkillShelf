@@ -126,6 +126,21 @@ export interface DuplicatePath {
 
 export type SkillPlacement = 'in-place' | 'managed';
 
+/**
+ * One physical skill directory belonging to a skill row. A workspace skill can
+ * have several same-name directories in different Agent roots; every directory
+ * is a real body read by the Agents that scan it.
+ */
+export interface SkillCopyView {
+  path: string;
+  displayPath: string;
+  /** True when this directory lives in SkillShelf's managed library. */
+  managed: boolean;
+  /** Original directory a managed copy was moved out of. */
+  originPath?: string;
+  originDisplayPath?: string;
+}
+
 export interface SkillView {
   id: string;
   name: string;
@@ -158,6 +173,9 @@ export interface SkillView {
   statusDetail?: string;
   updatedAt: string;
   invocation: InvocationPolicyView;
+  /** Every physical directory of this skill, primary copy first. */
+  copies: SkillCopyView[];
+  /** Non-skill entries with the same name (e.g. links pointing elsewhere). */
   duplicates: DuplicatePath[];
 }
 
@@ -217,6 +235,8 @@ export interface EffectivePresence {
   workspaceId: string | null;
   rank: number;
   matchesHome: boolean;
+  /** Path of the skill copy this presence resolves to (set when matchesHome). */
+  matchedCopyPath?: string;
   occupantName?: string;
   detail?: string;
 }
@@ -228,7 +248,7 @@ export type EffectiveStatus =
   | 'inconsistent'
   | 'not-visible';
 
-export type EffectiveVia = 'global' | 'workspace' | 'native' | 'agent-copy' | 'other' | 'none';
+export type EffectiveVia = 'global' | 'workspace' | 'native' | 'other' | 'none';
 
 /**
  * Evaluated for a context: `scopeKey === 'global'` reads only user-level roots;
@@ -320,12 +340,26 @@ export interface AdoptSkillRequest {
   agentId?: string;
 }
 
+export interface StoppedAgentView {
+  agentId: string;
+  agentName: string;
+}
+
 export interface AdoptSkillResult extends ActivationResult {
   originPath: string;
   originDisplayPath: string;
   managedHomePath: string;
   managedHomeDisplayPath: string;
+  /** Directories of this skill that were taken under management by this call. */
+  adoptedCopies: Array<{
+    originPath: string;
+    originDisplayPath: string;
+    managedHomePath: string;
+    managedHomeDisplayPath: string;
+  }>;
   movedProjections: ConvertedProjectionView[];
+  /** Agents that lost native visibility because the directory they read was moved. */
+  stoppedAgents: StoppedAgentView[];
 }
 
 export interface BatchSummary {
@@ -376,6 +410,13 @@ export interface BatchRemoveItem {
 }
 
 /** One local skill directory waiting in the recycle bin. */
+export interface TrashExtraCopyView {
+  originalHomePath: string;
+  originalHomeDisplayPath: string;
+  trashPath: string;
+  trashDisplayPath: string;
+}
+
 export interface TrashEntryView {
   id: string;
   skillId: string;
@@ -390,6 +431,8 @@ export interface TrashEntryView {
   trashPath: string;
   trashDisplayPath: string;
   removedAt: string;
+  /** Further directories of the same skill when it had more than one copy. */
+  extraCopies?: TrashExtraCopyView[];
 }
 
 export interface RestoreTrashEntryRequest {

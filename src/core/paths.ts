@@ -192,7 +192,11 @@ export function resolveKnownSkillPath(snapshot: Snapshot, skillId: string, candi
   if (!candidate || !path.isAbsolute(candidate)) return undefined;
   const skill = snapshot.skills.find((item) => item.id === skillId);
   if (!skill) return undefined;
-  const known: string[] = [skill.homePath, ...skill.duplicates.map((item) => item.path)];
+  const known: string[] = [
+    skill.homePath,
+    ...(skill.copies ?? []).map((copy) => copy.path),
+    ...skill.duplicates.map((item) => item.path),
+  ];
   const cells = snapshot.effective[skillId] ?? {};
   for (const scopes of Object.values(cells)) {
     for (const cell of Object.values(scopes)) {

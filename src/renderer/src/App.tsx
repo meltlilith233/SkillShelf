@@ -27,7 +27,9 @@ import {
   collectAttentions,
   conflictingRelationsFor,
   getBookmarkState,
+  isInPlaceNative,
   issueActionKey,
+  nativeStopImpact,
   scopeLabel,
   sourceIssuesForSkill,
   type MatrixCellState,
@@ -346,8 +348,19 @@ export default function App() {
         const result = await api.adoptSkill(input);
         adopt(result.snapshot);
         const moved = result.movedProjections.map((item) => `${item.agentName} ${item.displayPath}`);
+        const adoptedCopies =
+          result.adoptedCopies && result.adoptedCopies.length > 0
+            ? result.adoptedCopies
+            : [
+                {
+                  originDisplayPath: result.originDisplayPath,
+                  managedHomeDisplayPath: result.managedHomeDisplayPath,
+                },
+              ];
         const description = [
-          `本体 ${result.originDisplayPath} → ${result.managedHomeDisplayPath}`,
+          adoptedCopies.length === 1
+            ? `目录 ${adoptedCopies[0]!.originDisplayPath} → ${adoptedCopies[0]!.managedHomeDisplayPath}`
+            : `迁入受管库：${adoptedCopies.map((copy) => `${copy.originDisplayPath} → ${copy.managedHomeDisplayPath}`).join('；')}`,
           moved.length > 0 ? `保持启用并改指：${moved.join('、')}` : null,
         ]
           .filter((part): part is string => Boolean(part))
@@ -446,7 +459,7 @@ export default function App() {
         return;
       }
       if (state.kind === 'native') {
-        if (skill.placement === 'in-place' && targetScope === skill.ownerScope) {
+        if (targetScope === skill.ownerScope && isInPlaceNative(skill, state.effective)) {
           setFlowError(null);
           setFlowDialog({ kind: 'adopt-stop', skill, agent, scopeKey: targetScope });
         } else {
@@ -476,17 +489,9 @@ export default function App() {
       }
       if (cell.click === 'native-info') {
         const path = cell.effective?.winner?.displayPath ?? cell.effective?.shadowedBy?.displayPath;
-        if (cell.effective?.via === 'agent-copy') {
-          toast('读取项目自带副本', {
-            description:
-              cell.effective.note?.trim() ||
-              `${agent.name} 直接读取项目里的同名技能${path ? `（${path}）` : ''}，无需启用。`,
-          });
-        } else {
-          toast('原生可见，尚无激活记录', {
-            description: `${agent.name} 在 ${path ? `${path} ` : ''}原本就可见。SkillShelf 只维护自己创建的投影，这里不提供直接停用。`,
-          });
-        }
+        toast('原生可见，尚无激活记录', {
+          description: `${agent.name} 在 ${path ? `${path} ` : ''}原本就可见。SkillShelf 只维护自己创建的投影，这里不提供直接停用。`,
+        });
         return;
       }
       if (cell.click === 'focus-attention') {
@@ -882,8 +887,18 @@ export default function App() {
     if (!flowDialog) return null;
     const targetScopeName = scopeLabel(snapshot, flowDialog.scopeKey);
     if (flowDialog.kind === 'adopt-stop') {
+      const impact = nativeStopImpact(snapshot, flowDialog.skill, flowDialog.agent.id, flowDialog.scopeKey);
+      const moving = impact.copies[0];
+      const movingPath = moving?.displayPath ?? flowDialog.skill.homeDisplayPath;
       const managedPath =
         flowDialog.skill.managedHomeDisplayPath ?? `受管库 library/local/${flowDialog.skill.name}`;
+      const movedIsPrimary =
+        !moving || moving.path.replace(/\\/g, '/').toLowerCase() === flowDialog.skill.homePath.replace(/\\/g, '/').toLowerCase();
+      const alsoStopped = impact.stoppedAgents.filter((agent) => agent.id !== flowDialog.agent.id);
+      const alsoText =
+        alsoStopped.length > 0
+          ? `；${alsoStopped.map((agent) => agent.name).join('、')} 也直接读取这个目录，会一起停用`
+          : '';
       return {
         kicker: '停用原位技能',
         title: `停用 ${flowDialog.agent.name} 对「${flowDialog.skill.name}」的原位可见？`,
@@ -891,9 +906,11 @@ export default function App() {
         cancelLabel: '先不',
         description: (
           <>
-            这个技能原来直接放在 {flowDialog.agent.name} 能读到的目录里。停用会先把本体从{' '}
-            <code>{flowDialog.skill.homeDisplayPath}</code> 迁入 <code>{managedPath}</code>，
-            <strong>原位置不再保留真实文件夹</strong>；其他已启用的 Agent 链接会改指新位置。操作可以撤销。
+            这个目录现在由 {flowDialog.agent.name}
+            {alsoStopped.length > 0 ? `、${alsoStopped.map((agent) => agent.name).join('、')}` : ''} 直接读取。停用会先把目录从{' '}
+            <code>{movingPath}</code> 迁入{' '}
+            {movedIsPrimary ? <code>{managedPath}</code> : 'SkillShelf 的受管库'}，
+            <strong>原位置不再保留真实文件夹</strong>{alsoText}；其他已启用的 Agent 链接会改指新位置。操作可以撤销。
           </>
         ),
       };

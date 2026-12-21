@@ -72,15 +72,12 @@ export function AgentBookmark({
       break;
     case 'native': {
       const path = state.effective?.winner?.displayPath ?? state.effective?.shadowedBy?.displayPath;
-      if (state.effective?.via === 'agent-copy') {
-        actionLabel = `${short} 自带同名技能，可直接使用。打开详情查看`;
-        tooltip = `${short}：项目里已有同名技能，${short} 会直接读取它${path ? `（${path}）` : ''}，无需启用。点击打开详情查看说明。`;
-      } else if (nativeOpensAdopt) {
+      if (nativeOpensAdopt) {
         actionLabel = '原位可见，点击停用并纳入管理';
-        tooltip = `${short}：在 Agent 目录中原本就可见，尚无 SkillShelf 激活记录。点击会先确认，把本体纳入受管库并停用 ${short} 对此技能的原位可见。`;
+        tooltip = `${short}：直接读取技能所在目录${path ? `（${path}）` : ''}，尚无 SkillShelf 激活记录。点击会先确认，把这份目录迁入受管库并停用 ${short} 在此范围的读取。`;
       } else {
-        actionLabel = '原位可见，尚无激活记录。打开详情查看';
-        tooltip = `${short}：在 Agent 目录中原已可见，尚无 SkillShelf 激活记录。点击打开详情查看。`;
+        actionLabel = '原生可见，尚无激活记录。打开详情查看';
+        tooltip = `${short}：在 Agent 目录中原已可见${path ? `（${path}）` : ''}，尚无 SkillShelf 激活记录。点击打开详情查看。`;
       }
       break;
     }
@@ -114,9 +111,7 @@ export function AgentBookmark({
       content={
         <span>
           {tooltip}
-          {state.kind === 'native' &&
-          state.effective?.via !== 'agent-copy' &&
-          state.effective?.winner?.displayPath ? (
+          {state.kind === 'native' && state.effective?.winner?.displayPath ? (
             <>
               <br />
               <span className="tip__muted">{state.effective.winner.displayPath}</span>
@@ -148,14 +143,7 @@ export function AgentBookmark({
         <span className="bookmark__label">{short}</span>
         {showGlobalTag ? <span className="bookmark__scope">全局</span> : null}
         {showNativeTag ? (
-          <span
-            className={cn(
-              'bookmark__scope',
-              state.effective?.via === 'agent-copy' ? 'bookmark__scope--copy' : 'bookmark__scope--native',
-            )}
-          >
-            {state.effective?.via === 'agent-copy' ? '自带' : '原生'}
-          </span>
+          <span className={cn('bookmark__scope', 'bookmark__scope--native')}>原生</span>
         ) : null}
         {warning ? <TriangleAlert size={11} strokeWidth={2} aria-hidden="true" className="bookmark__warn" /> : null}
       </button>

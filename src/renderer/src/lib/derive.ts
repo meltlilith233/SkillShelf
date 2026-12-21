@@ -9,6 +9,7 @@ import type {
   IssueActionId,
   IssueSeverity,
   ScopeKey,
+  SkillCopyView,
   SkillView,
   Snapshot,
   SourceView,
@@ -142,6 +143,109 @@ export function getEffective(
   return snapshot.effective[skillId]?.[agentId]?.[scopeKey];
 }
 
+function sameCopyPath(left: string | undefined, right: string | undefined): boolean {
+  if (!left || !right) return false;
+  const norm = (value: string): string => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  return norm(left) === norm(right);
+}
+
+/** The physical directory a cell's effective state resolves to. */
+export function copyForEffective(
+  skill: Pick<SkillView, 'copies'> | undefined,
+  eff: EffectiveCell | undefined,
+): SkillCopyView | undefined {
+  const matched = eff?.winner?.matchedCopyPath;
+  if (!skill || !matched) return undefined;
+  return skill.copies.find((copy) => sameCopyPath(copy.path, matched));
+}
+
+/** True when the cell is visible through a real project/global directory that is still in place. */
+export function isInPlaceNative(
+  skill: Pick<SkillView, 'copies'> | undefined,
+  eff: EffectiveCell | undefined,
+): boolean {
+  const copy = copyForEffective(skill, eff);
+  return Boolean(copy && !copy.managed);
+}
+
+function nativeCopyPaths(eff: EffectiveCell | undefined): string[] {
+  if (!eff) return [];
+  const paths = new Set<string>();
+  for (const presence of eff.presences) {
+    if (presence.kind === 'native' && presence.matchesHome && presence.matchedCopyPath) {
+      paths.add(presence.matchedCopyPath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase());
+    }
+  }
+  if (eff.winner?.kind === 'native' && eff.winner.matchedCopyPath) {
+    paths.add(eff.winner.matchedCopyPath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase());
+  }
+  return [...paths];
+}
+
+export interface NativeStopImpact {
+  /** In-place directories that will be moved into the managed library. */
+  copies: SkillCopyView[];
+  /** Agents that lose native visibility, the clicked Agent first. */
+  stoppedAgents: AgentView[];
+}
+
+/**
+ * What stopping native visibility for the clicked Agent does: every Agent that
+ * reads one of the same in-place directories loses native visibility together
+ * unless it has its own active projection keeping it enabled.
+ */
+export function nativeStopImpact(
+  snapshot: Snapshot,
+  skill: SkillView,
+  clickedAgentId: string,
+  scopeKey: ScopeKey,
+): NativeStopImpact {
+  const clickedCell = getEffective(snapshot, skill.id, clickedAgentId, scopeKey);
+  const clickedPaths = new Set(nativeCopyPaths(clickedCell));
+  const copies = skill.copies.filter(
+    (copy) => !copy.managed && clickedPaths.has(copy.path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()),
+  );
+  const adoptedPaths = new Set(copies.map((copy) => copy.path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()));
+  const stoppedAgents: AgentView[] = [];
+  const clicked = snapshot.agents.find((agent) => agent.id === clickedAgentId);
+  if (clicked) stoppedAgents.push(clicked);
+  for (const agent of snapshot.agents) {
+    if (agent.id === clickedAgentId) continue;
+    const otherCell = getEffective(snapshot, skill.id, agent.id, scopeKey);
+    if (!otherCell?.visible || otherCell.via !== 'native') continue;
+    const otherPaths = nativeCopyPaths(otherCell);
+    if (otherPaths.length === 0) continue;
+    if (!otherPaths.every((item) => adoptedPaths.has(item))) continue;
+    const relation = relationFor(snapshot, skill.id, agent.id, scopeKey);
+    if (relation && (relation.status === 'active' || relation.status === 'partial')) continue;
+    stoppedAgents.push(agent);
+  }
+  return { copies, stoppedAgents };
+}
+
+/** Agent names that directly read the given copy directory in the skill's owner scope. */
+export function readersForCopy(
+  snapshot: Snapshot,
+  skill: SkillView,
+  copy: Pick<SkillCopyView, 'path'>,
+): string[] {
+  const readers: string[] = [];
+  for (const agent of snapshot.agents) {
+    const cell = getEffective(snapshot, skill.id, agent.id, skill.ownerScope);
+    if (!cell) continue;
+    const matched = copy.path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+    const reads = cell.presences.some(
+      (presence) =>
+        presence.kind === 'native' &&
+        presence.matchesHome &&
+        Boolean(presence.matchedCopyPath) &&
+        presence.matchedCopyPath!.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() === matched,
+    );
+    if (reads) readers.push(agent.name);
+  }
+  return readers;
+}
+
 export function relationsFor(snapshot: Snapshot, skillId: string, agentId: string): ActivationView[] {
   return snapshot.activations.filter((rel) => rel.skillId === skillId && rel.agentId === agentId);
 }
@@ -172,7 +276,6 @@ export function describeEffective(eff: EffectiveCell | undefined): string {
       if (eff.via === 'global') return '由全局激活提供，已验证可见。';
       if (eff.via === 'workspace') return '由工作区激活提供，已验证可见。';
       if (eff.via === 'native') return 'Agent 目录中原已可见。';
-      if (eff.via === 'agent-copy') return 'Agent 直接读取项目里的同名副本，可直接使用。';
       return '已验证可见。';
     case 'shadowed': {
       const by = eff.shadowedBy;
@@ -486,17 +589,7 @@ export function getMatrixCellState(
 
   if (eff && eff.visible) {
     const path = eff.winner?.displayPath ?? eff.shadowedBy?.displayPath;
-    if (eff.via === 'agent-copy') {
-      return {
-        visual: 'native',
-        click: 'native-info',
-        effective: eff,
-        via: 'own',
-        ariaLabel: `${agent.name} · ${label}：读取项目自带副本，可直接使用。查看说明`,
-        tooltip: `${describeEffective(eff)} 点击查看说明。`,
-      };
-    }
-    const canAdopt = Boolean(skill && skill.placement === 'in-place' && scopeKey === skill.ownerScope);
+    const canAdopt = Boolean(skill && isInPlaceNative(skill, eff) && scopeKey === skill.ownerScope);
     if (canAdopt) {
       return {
         visual: 'native',
@@ -504,7 +597,7 @@ export function getMatrixCellState(
         effective: eff,
         via: 'own',
         ariaLabel: `${agent.name} · ${label}：原生可见。点击停用（需先托管本体）`,
-        tooltip: `${agent.name} 直接读取本体目录${path ? `（${path}）` : ''}，尚无 SkillShelf 激活记录。点击停用前需先把本体迁入 SkillShelf 受管库。`,
+        tooltip: `${agent.name} 直接读取目录${path ? `（${path}）` : ''}，尚无 SkillShelf 激活记录。点击停用会把这份目录迁入 SkillShelf 受管库。`,
       };
     }
     return {

@@ -64,8 +64,11 @@ export function RecycleBin() {
   const confirmDescription =
     confirm?.kind === 'delete' ? (
       <>
-        会从磁盘删除回收站里的技能目录 <code>{confirm.entry.trashDisplayPath}</code>，此操作无法恢复；
-        <code>{confirm.entry.originalHomeDisplayPath}</code> 不会受影响。
+        会从磁盘删除回收站里的技能目录 <code>{confirm.entry.trashDisplayPath}</code>
+        {confirm.entry.extraCopies && confirm.entry.extraCopies.length > 0
+          ? `（含同一技能的另外 ${confirm.entry.extraCopies.length} 份目录）`
+          : ''}
+        ，此操作无法恢复；<code>{confirm.entry.originalHomeDisplayPath}</code> 不会受影响。
       </>
     ) : (
       <>
@@ -158,6 +161,16 @@ export function RecycleBin() {
                           <code>{entry.trashDisplayPath}</code>
                         </dd>
                       </div>
+                      {entry.extraCopies && entry.extraCopies.length > 0 ? (
+                        <div className="source-facts__wide">
+                          <dt>同一技能的其他目录（一起恢复或删除）</dt>
+                          <dd>
+                            {entry.extraCopies.map((copy) => (
+                              <code key={copy.trashPath}>{copy.originalHomeDisplayPath}</code>
+                            ))}
+                          </dd>
+                        </div>
+                      ) : null}
                       <div>
                         <dt>移除时间</dt>
                         <dd title={formatExact(entry.removedAt)}>{formatRelative(entry.removedAt)}</dd>
