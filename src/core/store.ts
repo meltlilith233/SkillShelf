@@ -204,6 +204,8 @@ export interface TrashEntryRecord {
   removedAt: string;
   /** Present when the removed skill lived in the managed library and must be re-registered on restore. */
   managedKind?: 'local' | 'workspace';
+  /** Managed record id to re-register (defaults to `skillId` for older entries). */
+  recordId?: string;
   originPath?: string;
   adoptedOrigin?: 'global';
   keptInGlobal?: boolean;
@@ -406,6 +408,7 @@ const configStateSchema = z.object({
     .array(
       z.object({
         id: z.string(),
+        skillId: z.string().optional(),
         name: z.string(),
         description: z.string(),
         homePath: z.string(),
@@ -426,6 +429,7 @@ const configStateSchema = z.object({
     .array(
       z.object({
         id: z.string(),
+        skillId: z.string().optional(),
         ownerScope: z.string(),
         name: z.string(),
         description: z.string(),
@@ -470,9 +474,29 @@ const configStateSchema = z.object({
         trashPath: z.string(),
         removedAt: z.string(),
         managedKind: z.enum(['local', 'workspace']).optional(),
+        recordId: z.string().optional(),
         originPath: z.string().optional(),
         adoptedOrigin: z.enum(['global']).optional(),
         keptInGlobal: z.boolean().optional(),
+        extraCopies: z
+          .array(
+            z.object({
+              trashPath: z.string(),
+              originalHomePath: z.string(),
+              managedKind: z.enum(['local', 'workspace']).optional(),
+              recordId: z.string().optional(),
+              originPath: z.string().optional(),
+              adoptedOrigin: z.enum(['global']).optional(),
+              keptInGlobal: z.boolean().optional(),
+              description: z.string(),
+              invocation: z.object({
+                modelInvocable: z.boolean().nullable(),
+                userInvocable: z.boolean().nullable(),
+                note: z.string(),
+              }),
+            }),
+          )
+          .optional(),
       }),
     )
     .default([]),

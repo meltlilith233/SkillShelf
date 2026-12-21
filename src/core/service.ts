@@ -1526,10 +1526,73 @@ export class SkillshelfService {
     this.pendingStateDirty = false;
     const diagnostics: ScanDiagnostic[] = [];
     for (const entry of [...this.state.trash]) {
-      const trashPaths = [entry.trashPath, ...(entry.extraCopies?.map((item) => item.trashPath) ?? [])];
-      const stats = await Promise.all(trashPaths.map((item) => fs.stat(item).catch(() => null)));
-      if (stats.some((stat) => !stat || !stat.isDirectory())) {
+      const candidates = [
+        {
+          primary: true as const,
+          trashPath: entry.trashPath,
+          originalHomePath: entry.originalHomePath,
+          description: entry.description,
+          invocation: entry.invocation,
+          ...(entry.managedKind ? { managedKind: entry.managedKind } : {}),
+          ...(entry.recordId ? { recordId: entry.recordId } : {}),
+          ...(entry.originPath ? { originPath: entry.originPath } : {}),
+          ...(entry.adoptedOrigin ? { adoptedOrigin: entry.adoptedOrigin } : {}),
+          ...(entry.keptInGlobal ? { keptInGlobal: true } : {}),
+        },
+        ...(entry.extraCopies ?? []).map((copy) => ({
+          primary: false as const,
+          trashPath: copy.trashPath,
+          originalHomePath: copy.originalHomePath,
+          description: copy.description,
+          invocation: copy.invocation,
+          ...(copy.managedKind ? { managedKind: copy.managedKind } : {}),
+          ...(copy.recordId ? { recordId: copy.recordId } : {}),
+          ...(copy.originPath ? { originPath: copy.originPath } : {}),
+          ...(copy.adoptedOrigin ? { adoptedOrigin: copy.adoptedOrigin } : {}),
+          ...(copy.keptInGlobal ? { keptInGlobal: true } : {}),
+        })),
+      ];
+      const alive: typeof candidates = [];
+      for (const candidate of candidates) {
+        const stat = await fs.stat(candidate.trashPath).catch(() => null);
+        if (stat?.isDirectory()) alive.push(candidate);
+      }
+      if (alive.length === 0) {
         this.state.trash = this.state.trash.filter((item) => item.id !== entry.id);
+        dirty.value = true;
+        continue;
+      }
+      if (alive.length !== candidates.length) {
+        const [first, ...rest] = alive;
+        entry.trashPath = first!.trashPath;
+        entry.originalHomePath = first!.originalHomePath;
+        entry.description = first!.description;
+        entry.invocation = first!.invocation;
+        if (first!.managedKind) entry.managedKind = first!.managedKind;
+        else delete entry.managedKind;
+        if (first!.recordId) entry.recordId = first!.recordId;
+        else delete entry.recordId;
+        if (first!.originPath) entry.originPath = first!.originPath;
+        else delete entry.originPath;
+        if (first!.adoptedOrigin) entry.adoptedOrigin = first!.adoptedOrigin;
+        else delete entry.adoptedOrigin;
+        if (first!.keptInGlobal) entry.keptInGlobal = true;
+        else delete entry.keptInGlobal;
+        if (rest.length > 0) {
+          entry.extraCopies = rest.map((copy) => ({
+            trashPath: copy.trashPath,
+            originalHomePath: copy.originalHomePath,
+            description: copy.description,
+            invocation: copy.invocation,
+            ...(copy.managedKind ? { managedKind: copy.managedKind } : {}),
+            ...(copy.recordId ? { recordId: copy.recordId } : {}),
+            ...(copy.originPath ? { originPath: copy.originPath } : {}),
+            ...(copy.adoptedOrigin ? { adoptedOrigin: copy.adoptedOrigin } : {}),
+            ...(copy.keptInGlobal ? { keptInGlobal: true as const } : {}),
+          }));
+        } else {
+          delete entry.extraCopies;
+        }
         dirty.value = true;
       }
     }
@@ -1650,7 +1713,8 @@ export class SkillshelfService {
           continue;
         }
         if (existing.copies.some((copy) => samePath(copy.homeRealPath, real))) continue;
-        if (localRecord.skillId && (existing.id === localRecord.skillId || claimsById.get(localRecord.skillId) === existing)) {
+        const rowKey = localRecord.skillId ?? localRecord.id;
+        if (existing.id === rowKey || claimsById.get(rowKey) === existing) {
           this.addClaimCopy(
             existing,
             this.makeClaimCopy(existing, {
@@ -3643,10 +3707,13 @@ export class SkillshelfService {
       const stoppedNames = stoppedAgents.map((item) => item.agentName).join('、');
       const clickedName = this.agentName(disableAgentId);
       if (verified) {
-        message =
-          stoppedAgents.length > 1
-            ? `已纳入管理并停用 ${stoppedNames} 对「${skill.name}」的原位可见（它们直接读取同一个目录）；本体已迁入受管库。`
-            : `已纳入管理并停用 ${clickedName} 对「${skill.name}」的原位可见；本体已迁入受管库。`;
+        if (plans.length > 1) {
+          message = `已纳入管理并停用 ${stoppedNames} 对「${skill.name}」的原位可见（共迁入 ${plans.length} 个目录）；目录已迁入受管库。`;
+        } else if (stoppedAgents.length > 1) {
+          message = `已纳入管理并停用 ${stoppedNames} 对「${skill.name}」的原位可见（它们共用同一个目录）；本体已迁入受管库。`;
+        } else {
+          message = `已纳入管理并停用 ${clickedName} 对「${skill.name}」的原位可见；本体已迁入受管库。`;
+        }
       } else {
         const remainNames = stillVisibleIds.map((id) => this.agentName(id)).join('、');
         message = `「${skill.name}」的本体已迁入受管库，但 ${remainNames} 仍能读到同名技能，请查看检查器。`;
@@ -3897,9 +3964,15 @@ export class SkillshelfService {
         } catch {
           resolved = null;
         }
-        if (skill && resolved && !samePath(resolved, skill.homePath)) {
-          leftExistingLinks.push(this.display(target.path));
-          continue;
+        if (skill && resolved) {
+          const copyPaths = await Promise.all(
+            skill.copies.map(async (copy) => fs.realpath(copy.path).catch(() => copy.path)),
+          );
+          const matchesCopy = copyPaths.some((copyPath) => samePath(resolved, copyPath));
+          if (!matchesCopy) {
+            leftExistingLinks.push(this.display(target.path));
+            continue;
+          }
         }
         if (!skill && resolved) {
           leftExistingLinks.push(this.display(target.path));
@@ -5434,6 +5507,7 @@ export class SkillshelfService {
             trashPath: primary.trashPath,
             removedAt: nowIso,
             ...(primary.managedKind ? { managedKind: primary.managedKind } : {}),
+            ...(primary.recordId ? { recordId: primary.recordId } : {}),
             ...(primary.originPath ? { originPath: primary.originPath } : {}),
             ...(primary.adoptedOrigin ? { adoptedOrigin: primary.adoptedOrigin } : {}),
             ...(primary.keptInGlobal ? { keptInGlobal: true } : {}),
@@ -5504,7 +5578,7 @@ export class SkillshelfService {
           description: entry.description,
           invocation: entry.invocation,
           ...(entry.managedKind ? { managedKind: entry.managedKind } : {}),
-          ...(entry.managedKind ? { recordId: entry.skillId } : {}),
+          ...(entry.recordId ? { recordId: entry.recordId } : {}),
           ...(entry.originPath ? { originPath: entry.originPath } : {}),
           ...(entry.adoptedOrigin ? { adoptedOrigin: entry.adoptedOrigin } : {}),
           ...(entry.keptInGlobal ? { keptInGlobal: true } : {}),
@@ -5549,10 +5623,7 @@ export class SkillshelfService {
         }
       }
       const conflict = snapshotBefore.skills.find(
-        (item) =>
-          item.name === entry.name &&
-          item.ownerScope === entry.ownerScope &&
-          !targets.some((target) => item.copies.some((copy) => samePath(copy.path, target.originalHomePath))),
+        (item) => item.name === entry.name && item.ownerScope === entry.ownerScope,
       );
       if (conflict) {
         throw new AppError('CONFLICT', `技能库中已有同名技能「${entry.name}」，请先重命名或移除它后再恢复。`);

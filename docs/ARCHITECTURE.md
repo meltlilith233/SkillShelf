@@ -233,7 +233,7 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 
 ## 8. 持久化与恢复
 
-`config.json`（`ConfigState.schemaVersion = 1`）包含：settings、workspaces、customAgents、sources、remoteSkills（名称、路径、commit、manifest 基线、状态、上游移除标记、调用策略等）、localSkills（全局本地技能记录，可带 `keptInGlobal` 标记已确认的旧版工作区纳管技能；纳入管理的全局原位技能带 `originPath` 与 `adoptedOrigin: 'global'`）、managedWorkspaceSkills（纳入管理的工作区技能记录：id、ownerScope、name、description、homePath、originPath、invocation）、activations、issues、trash（回收站条目：id、skillId、name、description、ownerScope、invocation、originalHomePath、trashPath、removedAt 与可选 managedKind/originPath/adoptedOrigin/keptInGlobal）、ignoredLocalSkills（旧配置遗留的忽略路径；启动时把仍存在的合法目录迁入回收站，失效路径丢弃，符号链接或非法技能保留在忽略表）、lastRefreshAt。原位工作区技能不持久化，由项目目录实时扫描得出；受管工作区技能由 `managedWorkspaceSkills` 记录加载。已废弃的单值范围字段会被 zod 剥离。
+`config.json`（`ConfigState.schemaVersion = 1`）包含：settings、workspaces、customAgents、sources、remoteSkills（名称、路径、commit、manifest 基线、状态、上游移除标记、调用策略等）、localSkills（全局本地技能记录，连同 `skillId` 分组键的其余受管副本记录，可带 `keptInGlobal` 标记已确认的旧版工作区纳管技能；纳入管理的全局原位副本带 `originPath` 与 `adoptedOrigin: 'global'`）、managedWorkspaceSkills（纳入管理的工作区副本记录：id、可选 skillId 分组键、ownerScope、name、description、homePath、originPath、invocation）、activations、issues、trash（回收站条目：id、skillId、name、description、ownerScope、invocation、originalHomePath、trashPath、removedAt 与可选 managedKind/recordId/originPath/adoptedOrigin/keptInGlobal/extraCopies）、ignoredLocalSkills（旧配置遗留的忽略路径；启动时把仍存在的合法目录迁入回收站，失效路径丢弃，符号链接或非法技能保留在忽略表）、lastRefreshAt。原位工作区技能不持久化，由项目目录实时扫描得出；受管工作区技能由 `managedWorkspaceSkills` 记录加载。已废弃的单值范围字段会被 zod 剥离。
 
 - 使用 `write-file-atomic` 写入；zod 校验整个文档。损坏时把原文件备份为 `config.corrupt-<timestamp>.json`，以默认配置继续启动并生成 `config-recovered` 诊断，而不是阻塞启动。
 - 激活目标路径、来源与技能记录均保存绝对路径；Home 移动或目录链接被外部替换后，scan 会以真实状态修正并生成 issue。

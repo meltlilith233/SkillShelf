@@ -888,16 +888,21 @@ export default function App() {
     const targetScopeName = scopeLabel(snapshot, flowDialog.scopeKey);
     if (flowDialog.kind === 'adopt-stop') {
       const impact = nativeStopImpact(snapshot, flowDialog.skill, flowDialog.agent.id, flowDialog.scopeKey);
-      const moving = impact.copies[0];
-      const movingPath = moving?.displayPath ?? flowDialog.skill.homeDisplayPath;
+      const movingCopies =
+        impact.copies.length > 0
+          ? impact.copies
+          : [{ path: flowDialog.skill.homePath, displayPath: flowDialog.skill.homeDisplayPath, managed: false }];
       const managedPath =
         flowDialog.skill.managedHomeDisplayPath ?? `受管库 library/local/${flowDialog.skill.name}`;
       const movedIsPrimary =
-        !moving || moving.path.replace(/\\/g, '/').toLowerCase() === flowDialog.skill.homePath.replace(/\\/g, '/').toLowerCase();
+        movingCopies.length === 1 &&
+        movingCopies[0]!.path.replace(/\\/g, '/').toLowerCase() ===
+          flowDialog.skill.homePath.replace(/\\/g, '/').toLowerCase();
       const alsoStopped = impact.stoppedAgents.filter((agent) => agent.id !== flowDialog.agent.id);
+      const readers = [flowDialog.agent, ...alsoStopped];
       const alsoText =
         alsoStopped.length > 0
-          ? `；${alsoStopped.map((agent) => agent.name).join('、')} 也直接读取这个目录，会一起停用`
+          ? `；${alsoStopped.map((agent) => agent.name).join('、')} 也直接读取${movingCopies.length > 1 ? '其中' : '这个'}目录，会一起停用`
           : '';
       return {
         kicker: '停用原位技能',
@@ -906,11 +911,25 @@ export default function App() {
         cancelLabel: '先不',
         description: (
           <>
-            这个目录现在由 {flowDialog.agent.name}
-            {alsoStopped.length > 0 ? `、${alsoStopped.map((agent) => agent.name).join('、')}` : ''} 直接读取。停用会先把目录从{' '}
-            <code>{movingPath}</code> 迁入{' '}
-            {movedIsPrimary ? <code>{managedPath}</code> : 'SkillShelf 的受管库'}，
-            <strong>原位置不再保留真实文件夹</strong>{alsoText}；其他已启用的 Agent 链接会改指新位置。操作可以撤销。
+            {movingCopies.length > 1 ? (
+              <>
+                这个技能有 {movingCopies.length} 个目录由 {readers.map((agent) => agent.name).join('、')} 直接读取。停用会先把这些目录分别迁入
+                SkillShelf 的受管库：
+                {movingCopies.map((copy) => (
+                  <code key={copy.path}>{copy.displayPath}</code>
+                ))}
+                ，<strong>原位置不再保留真实文件夹</strong>
+                {alsoText}；其他已启用的 Agent 链接会改指新位置。操作可以撤销。
+              </>
+            ) : (
+              <>
+                这个目录现在由 {readers.map((agent) => agent.name).join('、')} 直接读取。停用会先把目录从{' '}
+                <code>{movingCopies[0]!.displayPath}</code> 迁入{' '}
+                {movedIsPrimary ? <code>{managedPath}</code> : 'SkillShelf 的受管库'}，
+                <strong>原位置不再保留真实文件夹</strong>
+                {alsoText}；其他已启用的 Agent 链接会改指新位置。操作可以撤销。
+              </>
+            )}
           </>
         ),
       };
