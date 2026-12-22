@@ -31,6 +31,7 @@ import type {
   RemoveSourceRequest,
   RemoveWorkspaceRequest,
   RemoveWorkspaceResult,
+  RetryActivationRecoveryRequest,
   ResolveIssueRequest,
   RestoreTrashEntryRequest,
   SkillshelfApi,
@@ -174,6 +175,8 @@ export const api = {
     call((b) => b.deleteTrashEntry(input)),
   emptyTrash: (): Promise<MutationResult> => call((b) => b.emptyTrash()),
   undo: (input: UndoRequest): Promise<ActivationResult> => call((b) => b.undo(input)),
+  retryActivationRecovery: (input: RetryActivationRecoveryRequest): Promise<ActivationResult> =>
+    call((b) => b.retryActivationRecovery(input)),
   resolveIssue: (input: ResolveIssueRequest): Promise<MutationResult> => call((b) => b.resolveIssue(input)),
 
   addWorkspace: (input: AddWorkspaceRequest): Promise<AddWorkspaceResult> => call((b) => b.addWorkspace(input)),

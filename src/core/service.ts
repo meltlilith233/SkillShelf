@@ -4,10 +4,15 @@ import path from 'node:path';
 import type {
   ActivationHealth,
   ActivationOutcome,
+  ActivationRecoveryView,
   ActivationRequest,
   ActivationResult,
+  ActivationScopeStateView,
   ActivationTargetView,
   ActivationView,
+  AdoptEnableOptions,
+  AdoptEnableResultView,
+  AgentScopeReferenceView,
   AddCustomAgentRequest,
   AddCustomAgentResult,
   AddLocalDirRequest,
@@ -245,6 +250,22 @@ interface NativeUndoEntry {
     recordId: string;
     recordKind: 'local' | 'workspace';
   }>;
+  /** Set when adoption also enabled an Agent and kept other readers visible. */
+  enable?: {
+    agentId: string;
+    scopeKey: string;
+    oldScopeKeys: string[];
+    retainedAgentIds: string[];
+    affectedReaderIds: string[];
+  };
+  createdAt: string;
+}
+
+interface RecoveryEntry {
+  skillId: string;
+  agentId: string;
+  oldScopeKeys: string[];
+  targetScopeKey: string;
   createdAt: string;
 }
 
@@ -322,6 +343,7 @@ export class SkillshelfService {
   private readonly mirrorLocks = new Map<string, Promise<void>>();
   private readonly undoEntries = new Map<string, UndoEntry>();
   private readonly nativeUndoEntries = new Map<string, NativeUndoEntry>();
+  private readonly recoveryEntries = new Map<string, RecoveryEntry>();
   private pendingStateDirty = false;
   private readonly listeners = new Set<(snapshot: Snapshot) => void>();
   private startupWarning: string | undefined;
@@ -2940,10 +2962,143 @@ export class SkillshelfService {
     );
   }
 
-  private async restoreRelations(skill: SkillView, agent: AgentRuntime, scopeKeys: string[]): Promise<void> {
+  private async restoreRelationsDetailed(
+    skill: SkillView,
+    agent: AgentRuntime,
+    scopeKeys: string[],
+  ): Promise<Map<string, string>> {
+    const failures = new Map<string, string>();
     for (const oldScope of scopeKeys) {
-      await this.enableRelation(skill, agent, oldScope).catch(() => undefined);
+      try {
+        const result = await this.enableRelation(skill, agent, oldScope);
+        if (result.blockedMessage) failures.set(oldScope, result.blockedMessage);
+      } catch (error) {
+        failures.set(oldScope, errorMessage(error));
+      }
     }
+    return failures;
+  }
+
+  private isRelationActive(snapshot: Snapshot, skillId: string, agentId: string, scopeKey: string): boolean {
+    return snapshot.activations.some(
+      (item) =>
+        item.skillId === skillId &&
+        item.agentId === agentId &&
+        item.scopeKey === scopeKey &&
+        item.status === 'active',
+    );
+  }
+
+  private isScopeActuallyActive(snapshot: Snapshot, skillId: string, agentId: string, scopeKey: string): boolean {
+    const cell = snapshot.effective[skillId]?.[agentId]?.[scopeKey];
+    return Boolean(cell?.visible && cell.status === 'available');
+  }
+
+  private buildRecoveryView(params: {
+    snapshot: Snapshot;
+    skill: SkillView;
+    agent: AgentRuntime;
+    targetScopeKey: string;
+    oldScopeKeys: string[];
+    restoreErrors: Map<string, string>;
+    retryToken?: string;
+  }): ActivationRecoveryView {
+    const { snapshot, skill, agent, targetScopeKey, oldScopeKeys, restoreErrors } = params;
+    const oldScopes = oldScopeKeys.map((scopeKey) => {
+      const restored =
+        this.isRelationActive(snapshot, skill.id, agent.id, scopeKey) &&
+        this.isScopeActuallyActive(snapshot, skill.id, agent.id, scopeKey);
+      const failure = restoreErrors.get(scopeKey);
+      return {
+        scopeKey,
+        scopeLabel: this.scopeLabel(scopeKey),
+        restored,
+        ...(failure && !restored ? { message: failure } : {}),
+      };
+    });
+    const stateKeys = [...new Set([targetScopeKey, ...oldScopeKeys])];
+    const states: ActivationScopeStateView[] = stateKeys.map((scopeKey) => ({
+      scopeKey,
+      scopeLabel: this.scopeLabel(scopeKey),
+      active: this.isScopeActuallyActive(snapshot, skill.id, agent.id, scopeKey),
+    }));
+    return {
+      skillId: skill.id,
+      skillName: skill.name,
+      agentId: agent.id,
+      agentName: agent.name,
+      targetScopeKey,
+      targetScopeLabel: this.scopeLabel(targetScopeKey),
+      oldScopes,
+      allRestored: oldScopes.every((item) => item.restored),
+      states,
+      ...(params.retryToken ? { retryToken: params.retryToken } : {}),
+    };
+  }
+
+  /** Retry restoring the old scopes after a failed cross-scope move. */
+  async retryActivationRecovery(input: { retryToken: string }): Promise<ActivationResult> {
+    this.assertInitialized();
+    if (!input || typeof input.retryToken !== 'string') {
+      throw new AppError('VALIDATION', '恢复重试参数不合法。');
+    }
+    return this.enqueue(async () => {
+      const entry = this.recoveryEntries.get(input.retryToken);
+      if (!entry) {
+        throw new AppError('UNDO_EXPIRED', '这次恢复重试已过期，请重新检查当前状态。');
+      }
+      const snapshotBefore = this.snapshot;
+      if (!snapshotBefore) throw new AppError('INTERNAL', '技能服务尚未就绪。');
+      const skill = snapshotBefore.skills.find((item) => item.id === entry.skillId);
+      if (!skill) throw new AppError('NOT_FOUND', '技能已不在库存中，请重新检查当前状态。');
+      const agent = findAdapter(this.adapters, entry.agentId);
+      if (!agent) throw new AppError('NOT_FOUND', '找不到目标 Agent，请重新检查当前状态。');
+      const restoreErrors = await this.restoreRelationsDetailed(skill, agent, entry.oldScopeKeys);
+      const snapshot = await this.reconcileInternal();
+      const recovery = this.buildRecoveryView({
+        snapshot,
+        skill,
+        agent,
+        targetScopeKey: entry.targetScopeKey,
+        oldScopeKeys: entry.oldScopeKeys,
+        restoreErrors,
+        ...(this.recoveryEntries.has(input.retryToken) ? { retryToken: input.retryToken } : {}),
+      });
+      if (recovery.allRestored) {
+        this.recoveryEntries.delete(input.retryToken);
+        const oldLabels = entry.oldScopeKeys.map((scope) => `「${this.scopeLabel(scope)}」`).join('、');
+        return {
+          verified: true,
+          outcome: 'active',
+          message: `已恢复原范围：${agent.name} 的「${skill.name}」重新在${oldLabels}生效。`,
+          snapshot,
+        };
+      }
+      // Keep the token so the user can retry again; record the refreshed failure details.
+      const retryToken = randomId('recover', 8);
+      this.recoveryEntries.delete(input.retryToken);
+      this.recoveryEntries.set(retryToken, { ...entry, createdAt: isoNow(this.now) });
+      while (this.recoveryEntries.size > MAX_UNDO_ENTRIES) {
+        const oldestKey = this.recoveryEntries.keys().next().value as string | undefined;
+        if (!oldestKey) break;
+        this.recoveryEntries.delete(oldestKey);
+      }
+      recovery.retryToken = retryToken;
+      const unrestored = recovery.oldScopes
+        .filter((item) => !item.restored)
+        .map((item) => `「${item.scopeLabel}」`)
+        .join('、');
+      const stateText = recovery.states
+        .map((state) => `${state.scopeLabel}：${state.active ? '已生效' : '未生效'}`)
+        .join('；');
+      return {
+        verified: false,
+        outcome: 'broken',
+        message: `原范围仍未恢复：${unrestored}。当前状态：${stateText}。`,
+        snapshot,
+        recovery,
+      };
+    });
   }
 
   private async setActivationInternal(
@@ -3016,34 +3171,44 @@ export class SkillshelfService {
       let blockedMessage: string | undefined;
       let disableNote: string | undefined;
       const movedFromScopes: string[] = [];
+      let recoveryContext:
+        | { oldScopeKeys: string[]; restoreErrors: Map<string, string>; targetFailure: string }
+        | undefined;
       if (input.enabled) {
-        if (conflicts.length > 0) {
-          try {
-            for (const record of conflicts) {
-              await this.disableRelation(skill, agent, record.scopeKey);
-              movedFromScopes.push(record.scopeKey);
-            }
-          } catch (error) {
-            await this.restoreRelations(skill, agent, movedFromScopes);
-            throw error;
-          }
-        }
-        let result: { changed: boolean; blockedMessage?: string };
+        const conflictScopes = conflicts.map((record) => record.scopeKey);
+        let moveError: unknown;
+        let targetBlocked: string | undefined;
         try {
-          result = await this.enableRelation(skill, agent, scopeKey);
+          for (const record of conflicts) {
+            await this.disableRelation(skill, agent, record.scopeKey);
+            movedFromScopes.push(record.scopeKey);
+          }
+          const result = await this.enableRelation(skill, agent, scopeKey);
+          if (result.blockedMessage && movedFromScopes.length > 0) {
+            targetBlocked = result.blockedMessage;
+          } else {
+            changed = result.changed || movedFromScopes.length > 0;
+            blockedMessage = result.blockedMessage;
+          }
         } catch (error) {
-          await this.restoreRelations(skill, agent, movedFromScopes);
-          throw error;
+          moveError = error;
         }
-        if (result.blockedMessage && movedFromScopes.length > 0) {
-          // The new scope could not be enabled: put the previous scope(s) back.
-          await this.restoreRelations(skill, agent, movedFromScopes);
+        if (targetBlocked || moveError) {
+          const toRestore = [...movedFromScopes];
           movedFromScopes.length = 0;
           changed = false;
-          blockedMessage = result.blockedMessage;
-        } else {
-          changed = result.changed || movedFromScopes.length > 0;
-          blockedMessage = result.blockedMessage;
+          if (conflictScopes.length === 0) {
+            if (targetBlocked) blockedMessage = targetBlocked;
+            else throw moveError;
+          } else {
+            blockedMessage = targetBlocked ?? errorMessage(moveError);
+            const restoreErrors = await this.restoreRelationsDetailed(skill, agent, toRestore);
+            recoveryContext = {
+              oldScopeKeys: conflictScopes,
+              restoreErrors,
+              targetFailure: blockedMessage ?? '新范围启用失败',
+            };
+          }
         }
       } else {
         const result = await this.disableRelation(skill, agent, scopeKey);
@@ -3051,6 +3216,56 @@ export class SkillshelfService {
         disableNote = result.note;
       }
       const snapshot = await this.reconcileInternal();
+      if (recoveryContext) {
+        const recovery = this.buildRecoveryView({
+          snapshot,
+          skill,
+          agent,
+          targetScopeKey: scopeKey,
+          oldScopeKeys: recoveryContext.oldScopeKeys,
+          restoreErrors: recoveryContext.restoreErrors,
+        });
+        if (!recovery.allRestored) {
+          const retryToken = randomId('recover', 8);
+          this.recoveryEntries.set(retryToken, {
+            skillId: skill.id,
+            agentId: agent.id,
+            oldScopeKeys: recoveryContext.oldScopeKeys,
+            targetScopeKey: scopeKey,
+            createdAt: nowIso,
+          });
+          while (this.recoveryEntries.size > MAX_UNDO_ENTRIES) {
+            const oldestKey = this.recoveryEntries.keys().next().value as string | undefined;
+            if (!oldestKey) break;
+            this.recoveryEntries.delete(oldestKey);
+          }
+          recovery.retryToken = retryToken;
+        }
+        const oldLabels = recovery.oldScopes.map((item) => `「${item.scopeLabel}」`).join('、');
+        const stateText = recovery.states
+          .map((state) => `${state.scopeLabel}：${state.active ? '已生效' : '未生效'}`)
+          .join('；');
+        if (recovery.allRestored) {
+          return {
+            verified: false,
+            outcome: 'blocked',
+            message: `未能启用「${skill.name}」：${recoveryContext.targetFailure}。没有迁移：${oldLabels}仍然可用（已重新核对）。`,
+            snapshot,
+            recovery,
+          };
+        }
+        const unrestored = recovery.oldScopes
+          .filter((item) => !item.restored)
+          .map((item) => `「${item.scopeLabel}」`)
+          .join('、');
+        return {
+          verified: false,
+          outcome: 'broken',
+          message: `未能启用「${skill.name}」：${recoveryContext.targetFailure}；恢复原范围也失败：${unrestored}仍未恢复。当前状态：${stateText}。`,
+          snapshot,
+          recovery,
+        };
+      }
       const relation = snapshot.activations.find(
         (item) => item.skillId === skill.id && item.agentId === agent.id && item.scopeKey === scopeKey,
       );
@@ -3189,7 +3404,7 @@ export class SkillshelfService {
     const nativeEntry = this.nativeUndoEntries.get(input.undoToken);
     if (nativeEntry) {
       this.nativeUndoEntries.delete(input.undoToken);
-      return this.undoNativeConversion(nativeEntry);
+      return this.enqueue(() => this.undoNativeConversion(nativeEntry));
     }
     const entry = this.undoEntries.get(input.undoToken);
     if (!entry) throw new AppError('UNDO_EXPIRED', '撤销已过期或已使用。');
@@ -3433,10 +3648,327 @@ export class SkillshelfService {
    */
   async adoptSkill(input: AdoptSkillRequest): Promise<AdoptSkillResult> {
     this.assertInitialized();
-    if (!input || typeof input.skillId !== 'string' || (input.agentId !== undefined && typeof input.agentId !== 'string')) {
+    if (
+      !input ||
+      typeof input.skillId !== 'string' ||
+      (input.agentId !== undefined && typeof input.agentId !== 'string') ||
+      (input.enable !== undefined && input.agentId !== undefined)
+    ) {
       throw new AppError('VALIDATION', '纳入管理参数不合法。');
     }
+    if (input.enable) {
+      const enable = input.enable;
+      if (
+        !enable ||
+        typeof enable.agentId !== 'string' ||
+        typeof enable.scopeKey !== 'string' ||
+        (enable.replaceConflicts !== undefined && typeof enable.replaceConflicts !== 'boolean') ||
+        (enable.keepOtherReaders !== undefined && typeof enable.keepOtherReaders !== 'boolean')
+      ) {
+        throw new AppError('VALIDATION', '纳入管理并启用参数不合法。');
+      }
+      return this.enqueue(() => this.adoptAndEnableCore(input.skillId, enable));
+    }
     return this.enqueue(() => this.adoptSkillCore(input.skillId, input.agentId));
+  }
+
+  /**
+   * Agents that would lose their native visibility in the owner scope when
+   * this copy moves, excluding the target Agent and any Agent kept visible by
+   * another copy or an existing projection link.
+   */
+  private affectedOtherReadersForAdopt(
+    snapshot: Snapshot,
+    skill: SkillView,
+    movedCopy: SkillCopyView,
+    excludeAgentId: string,
+  ): string[] {
+    const result: string[] = [];
+    for (const agent of this.adapters) {
+      if (agent.id === excludeAgentId) continue;
+      const cell = snapshot.effective[skill.id]?.[agent.id]?.[skill.ownerScope];
+      if (!cell?.visible || cell.via !== 'native') continue;
+      const nativePaths = new Set<string>();
+      for (const presence of cell.presences) {
+        if (presence.kind === 'native' && presence.matchesHome && presence.matchedCopyPath) {
+          nativePaths.add(presence.matchedCopyPath);
+        }
+      }
+      if (cell.winner?.kind === 'native' && cell.winner.matchedCopyPath) {
+        nativePaths.add(cell.winner.matchedCopyPath);
+      }
+      if (nativePaths.size === 0) continue;
+      if (
+        ![...nativePaths].every(
+          (item) =>
+            samePath(item, movedCopy.path) ||
+            Boolean(movedCopy.originPath && samePath(item, movedCopy.originPath)),
+        )
+      ) {
+        continue;
+      }
+      const hasExistingLink = snapshot.activations.some(
+        (relation) =>
+          relation.skillId === skill.id &&
+          relation.agentId === agent.id &&
+          (relation.status === 'active' || relation.status === 'partial'),
+      );
+      if (hasExistingLink) continue;
+      result.push(agent.id);
+    }
+    return result;
+  }
+
+  private async adoptAndEnableCore(skillId: string, enable: AdoptEnableOptions): Promise<AdoptSkillResult> {
+    const snapshotBefore = this.snapshot;
+    if (!snapshotBefore) throw new AppError('INTERNAL', '技能服务尚未就绪。');
+    const skill = snapshotBefore.skills.find((item) => item.id === skillId);
+    if (!skill) throw new AppError('NOT_FOUND', '技能已不在库存中，请刷新后重试。');
+    const ownerScope = skill.ownerScope;
+    if (ownerScope !== SCOPE_GLOBAL && !this.state.workspaces.some((workspace) => workspace.id === ownerScope)) {
+      throw new AppError('NOT_FOUND', '技能所属工作区不存在，无法纳入管理。');
+    }
+    const targetScope = enable.scopeKey;
+    if (targetScope !== SCOPE_GLOBAL && !this.state.workspaces.some((workspace) => workspace.id === targetScope)) {
+      throw new AppError('NOT_FOUND', '所选工作区不存在，可能已被移除。');
+    }
+    if (targetScope === ownerScope) {
+      throw new AppError('VALIDATION', '技能已在其归属范围内原位可见，无需纳入管理后启用。');
+    }
+    const targetAgent = findAdapter(this.adapters, enable.agentId);
+    if (!targetAgent) throw new AppError('NOT_FOUND', '找不到目标 Agent。');
+    if (!isAgentTargetable(targetAgent)) {
+      throw new AppError('VALIDATION', `尚未探测到 ${targetAgent.name} 的根目录，无法作为目标使用。`);
+    }
+    const primaryCopy: SkillCopyView =
+      skill.copies[0] ?? {
+        path: skill.homePath,
+        displayPath: skill.homeDisplayPath,
+        managed: skill.placement === 'managed',
+      };
+    if (primaryCopy.managed) {
+      throw new AppError('CONFLICT', '技能已经在管理中，请刷新后直接启用。');
+    }
+    const conflicts = this.conflictRecordsFor(skill.id, targetAgent.id, targetScope);
+    if (conflicts.length > 0 && !enable.replaceConflicts) {
+      const oldLabels = conflicts.map((record) => this.scopeLabel(record.scopeKey)).join('、');
+      const targetLabel = this.scopeLabel(targetScope);
+      throw new AppError(
+        'CONFLICT',
+        `「${skill.name}」已在${oldLabels}为 ${targetAgent.name} 启用；同一个 Agent 不能同时在全局和工作区使用。请先停用${oldLabels}的 ${targetAgent.name}，或确认后一步停用并在${targetLabel}启用。`,
+        {
+          conflicts: conflicts.map((record) => ({
+            scopeKey: record.scopeKey,
+            scopeLabel: this.scopeLabel(record.scopeKey),
+          })),
+        },
+      );
+    }
+    const affectedOtherIds = this.affectedOtherReadersForAdopt(
+      snapshotBefore,
+      skill,
+      primaryCopy,
+      targetAgent.id,
+    );
+    const keepOtherReaders = enable.keepOtherReaders !== false;
+    const retainedReaderIds = keepOtherReaders ? [...affectedOtherIds] : [];
+    const lostReaderIds = keepOtherReaders ? [] : [...affectedOtherIds];
+
+    const adopted = await this.adoptSkillCore(skillId);
+    if (!adopted.verified || !adopted.undoToken) {
+      throw new AppError('CONFLICT', '技能状态已经变化，请刷新后重试。');
+    }
+    const adoptionToken = adopted.undoToken;
+    const managedSkill = adopted.snapshot.skills.find((item) => item.id === skill.id);
+    if (!managedSkill) {
+      this.nativeUndoEntries.delete(adoptionToken);
+      throw new AppError('CONFLICT', '纳入管理后没有找到该技能，请刷新后重试。');
+    }
+
+    const touched: Array<{ agentId: string; scopeKey: string }> = [];
+    const disabledConflictScopes: string[] = [];
+    let failureMessage = '';
+    let failedBlocked = false;
+    let finalSnapshot: Snapshot | undefined;
+    try {
+      for (const record of conflicts) {
+        await this.disableRelation(managedSkill, targetAgent, record.scopeKey);
+        disabledConflictScopes.push(record.scopeKey);
+      }
+      const targetResult = await this.enableRelation(managedSkill, targetAgent, targetScope);
+      touched.push({ agentId: targetAgent.id, scopeKey: targetScope });
+      if (targetResult.blockedMessage) {
+        failedBlocked = true;
+        throw new AppError('CONFLICT', targetResult.blockedMessage);
+      }
+      for (const readerId of retainedReaderIds) {
+        const reader = findAdapter(this.adapters, readerId);
+        if (!reader) throw new AppError('NOT_FOUND', `找不到 Agent ${readerId}。`);
+        const result = await this.enableRelation(managedSkill, reader, ownerScope);
+        touched.push({ agentId: reader.id, scopeKey: ownerScope });
+        if (result.blockedMessage) {
+          failedBlocked = true;
+          throw new AppError('CONFLICT', `${reader.name}：${result.blockedMessage}`);
+        }
+      }
+      const snapshot = await this.reconcileInternal();
+      const targetOk =
+        this.isRelationActive(snapshot, skill.id, targetAgent.id, targetScope) &&
+        this.isScopeActuallyActive(snapshot, skill.id, targetAgent.id, targetScope);
+      if (!targetOk) {
+        throw new AppError('FS_ERROR', `${targetAgent.name} 在「${this.scopeLabel(targetScope)}」没有验证生效。`);
+      }
+      for (const readerId of retainedReaderIds) {
+        const readerOk =
+          this.isRelationActive(snapshot, skill.id, readerId, ownerScope) &&
+          this.isScopeActuallyActive(snapshot, skill.id, readerId, ownerScope);
+        if (!readerOk) {
+          throw new AppError(
+            'FS_ERROR',
+            `${this.agentName(readerId)} 在「${this.scopeLabel(ownerScope)}」没有保留可见。`,
+          );
+        }
+      }
+      finalSnapshot = snapshot;
+    } catch (error) {
+      if (!failureMessage) failureMessage = errorMessage(error);
+      const rollbackIssues: string[] = [];
+      for (const item of [...touched].reverse()) {
+        const touchedAgent = findAdapter(this.adapters, item.agentId);
+        try {
+          if (touchedAgent) await this.disableRelation(managedSkill, touchedAgent, item.scopeKey);
+        } catch (rollbackError) {
+          rollbackIssues.push(
+            `${this.agentName(item.agentId)} · ${this.scopeLabel(item.scopeKey)}：${errorMessage(rollbackError)}`,
+          );
+        }
+        this.resolveIssueByKey(activationIssueKey(skill.id, item.agentId, item.scopeKey), isoNow(this.now));
+      }
+      const entry = this.nativeUndoEntries.get(adoptionToken);
+      this.nativeUndoEntries.delete(adoptionToken);
+      if (entry) {
+        try {
+          const undone = await this.undoNativeConversion(entry);
+          if (!undone.verified) rollbackIssues.push(undone.message);
+        } catch (rollbackError) {
+          rollbackIssues.push(errorMessage(rollbackError));
+        }
+      } else {
+        rollbackIssues.push('找不到本次纳入管理的撤销记录');
+      }
+      let snapshot = await this.reconcileInternal();
+      const restoredSkill = snapshot.skills.find((item) => item.id === skill.id);
+      for (const oldScope of disabledConflictScopes) {
+        try {
+          if (!restoredSkill) throw new Error('技能状态未恢复');
+          const result = await this.enableRelation(restoredSkill, targetAgent, oldScope);
+          if (result.blockedMessage) {
+            rollbackIssues.push(
+              `${targetAgent.name} · ${this.scopeLabel(oldScope)}：${result.blockedMessage}`,
+            );
+          }
+        } catch (rollbackError) {
+          rollbackIssues.push(
+            `${targetAgent.name} · ${this.scopeLabel(oldScope)}：${errorMessage(rollbackError)}`,
+          );
+        }
+      }
+      snapshot = await this.reconcileInternal();
+      if (rollbackIssues.length > 0) {
+        throw new AppError(
+          'FS_ERROR',
+          `纳入管理并启用「${skill.name}」未完成，恢复原状也遇到问题：${failureMessage}；${rollbackIssues.join('；')}。请到「全部」视图确认当前目录与链接。`,
+        );
+      }
+      const restored = snapshot.skills.find((item) => item.id === skill.id);
+      return {
+        verified: false,
+        outcome: failedBlocked ? 'blocked' : 'broken',
+        message: `未能纳入管理并启用「${skill.name}」：${failureMessage}。没有迁移，原状态已恢复。`,
+        snapshot,
+        originPath: restored?.homePath ?? adopted.originPath,
+        originDisplayPath: restored?.homeDisplayPath ?? adopted.originDisplayPath,
+        managedHomePath: restored?.homePath ?? adopted.managedHomePath,
+        managedHomeDisplayPath: restored?.homeDisplayPath ?? adopted.managedHomeDisplayPath,
+        adoptedCopies: [],
+        movedProjections: [],
+        stoppedAgents: [],
+        enable: {
+          agentId: targetAgent.id,
+          agentName: targetAgent.name,
+          scopeKey: targetScope,
+          scopeLabel: this.scopeLabel(targetScope),
+          movedFromScopes: conflicts.map((record) => ({
+            scopeKey: record.scopeKey,
+            scopeLabel: this.scopeLabel(record.scopeKey),
+          })),
+          retainedAgents: [],
+          lostAgents: [],
+        },
+      };
+    }
+
+    const entry = this.nativeUndoEntries.get(adoptionToken);
+    if (entry) {
+      entry.enable = {
+        agentId: targetAgent.id,
+        scopeKey: targetScope,
+        oldScopeKeys: conflicts.map((record) => record.scopeKey),
+        retainedAgentIds: [...retainedReaderIds],
+        affectedReaderIds: [...affectedOtherIds],
+      };
+    }
+    const targetScopeLabel = this.scopeLabel(targetScope);
+    const ownerLabel = this.scopeLabel(ownerScope);
+    const movedFromScopes = conflicts.map((record) => ({
+      scopeKey: record.scopeKey,
+      scopeLabel: this.scopeLabel(record.scopeKey),
+    }));
+    const ref = (agentId: string, scopeKey: string): AgentScopeReferenceView => ({
+      agentId,
+      agentName: this.agentName(agentId),
+      scopeKey,
+      scopeLabel: this.scopeLabel(scopeKey),
+    });
+    const retainedAgents = retainedReaderIds.map((id) => ref(id, ownerScope));
+    const lostAgents = lostReaderIds.map((id) => ref(id, ownerScope));
+    const oldLabels = movedFromScopes.map((item) => `「${item.scopeLabel}」`).join('、');
+    const targetText =
+      movedFromScopes.length > 0
+        ? `${targetAgent.name} 已从${oldLabels}改到「${targetScopeLabel}」启用`
+        : `${targetAgent.name} 已在「${targetScopeLabel}」启用`;
+    let readerText = '';
+    if (affectedOtherIds.length > 0) {
+      const names = affectedOtherIds.map((id) => this.agentName(id)).join('、');
+      readerText = keepOtherReaders
+        ? ` ${names} 仍可在「${ownerLabel}」使用：已为它们在各自根目录建立指向受管本体的链接。`
+        : ` ${names} 不再在「${ownerLabel}」可见：未保留它们对原目录的访问。`;
+    }
+    const message = `已将「${skill.name}」纳入管理；${targetText}。${readerText}`.trim();
+    const enableView: AdoptEnableResultView = {
+      agentId: targetAgent.id,
+      agentName: targetAgent.name,
+      scopeKey: targetScope,
+      scopeLabel: targetScopeLabel,
+      movedFromScopes,
+      retainedAgents,
+      lostAgents,
+    };
+    return {
+      verified: true,
+      outcome: 'active',
+      message,
+      snapshot: finalSnapshot!,
+      undoToken: adoptionToken,
+      originPath: adopted.originPath,
+      originDisplayPath: adopted.originDisplayPath,
+      managedHomePath: adopted.managedHomePath,
+      managedHomeDisplayPath: adopted.managedHomeDisplayPath,
+      adoptedCopies: adopted.adoptedCopies,
+      movedProjections: adopted.movedProjections,
+      stoppedAgents: lostAgents.map((item) => ({ agentId: item.agentId, agentName: item.agentName })),
+      enable: enableView,
+    };
   }
 
   private async adoptSkillCore(skillId: string, disableAgentId?: string): Promise<AdoptSkillResult> {
@@ -3809,32 +4341,64 @@ export class SkillshelfService {
   }
 
   private async undoNativeConversion(entry: NativeUndoEntry): Promise<ActivationResult> {
-    return this.enqueue(async () => {
-      const entries: NativeUndoEntry['copies'] =
-        entry.copies && entry.copies.length > 0
-          ? entry.copies
-          : [
-              {
-                originalHomePath: entry.originalHomePath,
-                managedHomePath: entry.managedHomePath,
-                recordId: entry.skillId,
-                recordKind: 'workspace',
-              },
-            ];
-      const recordIds = new Set(entries.map((item) => item.recordId));
-      const anyRecord =
-        this.state.localSkills.find((item) => recordIds.has(item.id)) ??
-        this.state.managedWorkspaceSkills.find((item) => recordIds.has(item.id));
-      if (!anyRecord) throw new AppError('UNDO_EXPIRED', '托管记录已不存在，无法撤销。');
-      const skillName = anyRecord.name;
+    const snapshotBefore = this.snapshot;
+    if (!snapshotBefore) throw new AppError('INTERNAL', '技能服务尚未就绪。');
+    const entries: NativeUndoEntry['copies'] =
+      entry.copies && entry.copies.length > 0
+        ? entry.copies
+        : [
+            {
+              originalHomePath: entry.originalHomePath,
+              managedHomePath: entry.managedHomePath,
+              recordId: entry.skillId,
+              recordKind: 'workspace',
+            },
+          ];
+    const recordIds = new Set(entries.map((item) => item.recordId));
+    const anyRecord =
+      this.state.localSkills.find((item) => recordIds.has(item.id)) ??
+      this.state.managedWorkspaceSkills.find((item) => recordIds.has(item.id));
+    if (!anyRecord) throw new AppError('UNDO_EXPIRED', '托管记录已不存在，无法撤销。');
+    const skillName = anyRecord.name;
 
-      interface UndoPlan {
-        managedReal: string;
-        original: string;
-        restoredReal?: string;
-        projections: Array<{ path: string; agentId: string; agentName: string; scopeKey: string }>;
+    const cleanupIssues: string[] = [];
+    const currentSkill = snapshotBefore.skills.find((item) => item.id === entry.skillId);
+    const cleanup: Array<{ agentId: string; scopeKey: string }> = entry.enable
+      ? [
+          { agentId: entry.enable.agentId, scopeKey: entry.enable.scopeKey },
+          ...entry.enable.retainedAgentIds.map((agentId) => ({
+            agentId,
+            scopeKey: currentSkill?.ownerScope ?? '',
+          })),
+        ]
+      : [];
+    const cleanupDone: Array<{ agentId: string; scopeKey: string }> = [];
+    for (const item of cleanup) {
+      const agent = findAdapter(this.adapters, item.agentId);
+      if (!currentSkill || !agent || !item.scopeKey) {
+        cleanupIssues.push(
+          `${this.agentName(item.agentId)} · ${item.scopeKey ? this.scopeLabel(item.scopeKey) : '原范围'}：找不到要撤回的启用`,
+        );
+        continue;
       }
-      const plans: UndoPlan[] = [];
+      try {
+        await this.disableRelation(currentSkill, agent, item.scopeKey);
+        cleanupDone.push(item);
+      } catch (error) {
+        cleanupIssues.push(
+          `${agent.name} · ${this.scopeLabel(item.scopeKey)}：${errorMessage(error)}`,
+        );
+      }
+    }
+
+    interface UndoPlan {
+      managedReal: string;
+      original: string;
+      restoredReal?: string;
+      projections: Array<{ path: string; agentId: string; agentName: string; scopeKey: string }>;
+    }
+    const plans: UndoPlan[] = [];
+    try {
       for (const item of entries) {
         const managedReal = await fs.realpath(item.managedHomePath).catch(() => null);
         if (!managedReal) throw new AppError('NOT_FOUND', '受管库中的本体目录已不存在，无法撤销。');
@@ -3849,88 +4413,135 @@ export class SkillshelfService {
           );
         }
         await ensureDir(path.dirname(item.originalHomePath));
-        const projections = await this.projectionLinksForHome(entry.skillId, managedReal);
-        plans.push({ managedReal, original: item.originalHomePath, projections });
+        plans.push({ managedReal, original: item.originalHomePath, projections: [] });
       }
+    } catch (precheckError) {
+      if (currentSkill) {
+        for (const item of cleanupDone) {
+          const agent = findAdapter(this.adapters, item.agentId);
+          if (!agent || !item.scopeKey) continue;
+          try {
+            const restored = await this.enableRelation(currentSkill, agent, item.scopeKey);
+            if (restored.blockedMessage) cleanupIssues.push(`${agent.name}：${restored.blockedMessage}`);
+          } catch (restoreError) {
+            cleanupIssues.push(`${agent.name}：${errorMessage(restoreError)}`);
+          }
+        }
+      }
+      if (cleanupIssues.length > 0) {
+        throw new AppError(
+          'FS_ERROR',
+          `${errorMessage(precheckError)}；撤回前未能恢复部分启用（${cleanupIssues.join('；')}）。`,
+        );
+      }
+      throw precheckError;
+    }
+    for (const plan of plans) {
+      plan.projections = await this.projectionLinksForHome(entry.skillId, plan.managedReal);
+    }
 
-      const moved: UndoPlan[] = [];
-      try {
-        for (const plan of plans) {
-          await relocateSkillHome({ sourceDir: plan.managedReal, targetDir: plan.original });
-          moved.push(plan);
-        }
-      } catch (error) {
-        const rollbackFailures = await this.rollbackRelocations(
-          moved.map((plan) => ({ sourceDir: plan.original, targetDir: plan.managedReal })),
-        );
-        if (rollbackFailures.length > 0) {
-          throw new AppError(
-            'FS_ERROR',
-            `撤销未完成：${errorMessage(error)}；部分目录未能恢复到原状（${rollbackFailures.join('；')}），请到「全部」视图确认该技能的副本位置。`,
-          );
-        }
-        throw new AppError('FS_ERROR', `撤销未完成，已保持托管状态：${errorMessage(error)}`);
-      }
+    const moved: UndoPlan[] = [];
+    try {
       for (const plan of plans) {
-        plan.restoredReal = await fs.realpath(plan.original).catch(() => plan.original);
+        await relocateSkillHome({ sourceDir: plan.managedReal, targetDir: plan.original });
+        moved.push(plan);
       }
-      const touched: Array<{ path: string; managedReal: string }> = [];
-      try {
-        for (const plan of plans) {
-          for (const link of plan.projections) {
-            await removeDirectoryLink(link.path);
-            touched.push({ path: link.path, managedReal: plan.managedReal });
-            await createDirectoryLink(plan.restoredReal!, link.path, this.platform);
-          }
-        }
-      } catch (error) {
-        const restoreFailures: string[] = [];
-        for (const item of touched) {
-          try {
-            const stat = await fs.lstat(item.path).catch(() => null);
-            if (stat?.isSymbolicLink()) await removeDirectoryLink(item.path);
-          } catch (rollbackError) {
-            restoreFailures.push(`${this.display(item.path)}（${errorMessage(rollbackError)}）`);
-          }
-        }
-        restoreFailures.push(
-          ...(await this.rollbackRelocations(
-            plans.map((plan) => ({ sourceDir: plan.original, targetDir: plan.managedReal })),
-          )),
+    } catch (error) {
+      const rollbackFailures = await this.rollbackRelocations(
+        moved.map((plan) => ({ sourceDir: plan.original, targetDir: plan.managedReal })),
+      );
+      if (rollbackFailures.length > 0) {
+        throw new AppError(
+          'FS_ERROR',
+          `撤销未完成：${errorMessage(error)}；部分目录未能恢复到原状（${rollbackFailures.join('；')}），请到「全部」视图确认该技能的副本位置。`,
         );
-        for (const item of touched) {
+      }
+      throw new AppError('FS_ERROR', `撤销未完成，已保持托管状态：${errorMessage(error)}`);
+    }
+    for (const plan of plans) {
+      plan.restoredReal = await fs.realpath(plan.original).catch(() => plan.original);
+    }
+    const touched: Array<{ path: string; managedReal: string }> = [];
+    try {
+      for (const plan of plans) {
+        for (const link of plan.projections) {
+          await removeDirectoryLink(link.path);
+          touched.push({ path: link.path, managedReal: plan.managedReal });
+          await createDirectoryLink(plan.restoredReal!, link.path, this.platform);
+        }
+      }
+    } catch (error) {
+      const restoreFailures: string[] = [];
+      for (const item of touched) {
+        try {
+          const stat = await fs.lstat(item.path).catch(() => null);
+          if (stat?.isSymbolicLink()) await removeDirectoryLink(item.path);
+        } catch (rollbackError) {
+          restoreFailures.push(`${this.display(item.path)}（${errorMessage(rollbackError)}）`);
+        }
+      }
+      restoreFailures.push(
+        ...(await this.rollbackRelocations(
+          plans.map((plan) => ({ sourceDir: plan.original, targetDir: plan.managedReal })),
+        )),
+      );
+      for (const item of touched) {
+        try {
+          await createDirectoryLink(item.managedReal, item.path, this.platform);
+        } catch (rollbackError) {
+          restoreFailures.push(`${this.display(item.path)}（${errorMessage(rollbackError)}）`);
+        }
+      }
+      if (restoreFailures.length > 0) {
+        throw new AppError(
+          'FS_ERROR',
+          `撤销未完成：${errorMessage(error)}；部分目录或链接未能恢复（${restoreFailures.join('；')}），请到「全部」视图确认该技能的副本位置。`,
+        );
+      }
+      throw new AppError('FS_ERROR', `撤销未完成，已保持托管状态：${errorMessage(error)}`);
+    }
+    this.state.managedWorkspaceSkills = this.state.managedWorkspaceSkills.filter(
+      (item) => !recordIds.has(item.id),
+    );
+    this.state.localSkills = this.state.localSkills.filter((item) => !recordIds.has(item.id));
+    this.pendingStateDirty = true;
+    let snapshot = await this.reconcileInternal();
+    let restoredSkill = snapshot.skills.find((item) => item.id === entry.skillId);
+    const oldScopeIssues: string[] = [];
+    if (entry.enable && entry.enable.oldScopeKeys.length > 0) {
+      const targetAgent = findAdapter(this.adapters, entry.enable.agentId);
+      if (!restoredSkill) {
+        oldScopeIssues.push('本体恢复后没有重新出现在技能库中');
+      } else if (!targetAgent) {
+        oldScopeIssues.push('找不到目标 Agent，无法恢复旧范围');
+      } else {
+        for (const oldScope of entry.enable.oldScopeKeys) {
           try {
-            await createDirectoryLink(item.managedReal, item.path, this.platform);
-          } catch (rollbackError) {
-            restoreFailures.push(`${this.display(item.path)}（${errorMessage(rollbackError)}）`);
+            const result = await this.enableRelation(restoredSkill, targetAgent, oldScope);
+            if (result.blockedMessage) {
+              oldScopeIssues.push(`${this.scopeLabel(oldScope)}：${result.blockedMessage}`);
+            }
+          } catch (error) {
+            oldScopeIssues.push(`${this.scopeLabel(oldScope)}：${errorMessage(error)}`);
           }
         }
-        if (restoreFailures.length > 0) {
-          throw new AppError(
-            'FS_ERROR',
-            `撤销未完成：${errorMessage(error)}；部分目录或链接未能恢复（${restoreFailures.join('；')}），请到「全部」视图确认该技能的副本位置。`,
-          );
-        }
-        throw new AppError('FS_ERROR', `撤销未完成，已保持托管状态：${errorMessage(error)}`);
+        snapshot = await this.reconcileInternal();
+        restoredSkill = snapshot.skills.find((item) => item.id === entry.skillId);
       }
-      this.state.managedWorkspaceSkills = this.state.managedWorkspaceSkills.filter(
-        (item) => !recordIds.has(item.id),
-      );
-      this.state.localSkills = this.state.localSkills.filter((item) => !recordIds.has(item.id));
-      this.pendingStateDirty = true;
-      const snapshot = await this.reconcileInternal();
-      const restoredSkill = snapshot.skills.find((item) => item.id === entry.skillId);
-      const restoredAll = plans.every((plan) =>
-        Boolean(
-          restoredSkill?.copies.some((copy) => !copy.managed && samePath(copy.path, plan.restoredReal!)),
-        ),
-      );
+    }
+    const restoredAll = plans.every((plan) =>
+      Boolean(
+        restoredSkill?.copies.some((copy) => !copy.managed && samePath(copy.path, plan.restoredReal!)),
+      ),
+    );
+    const restoredShown = plans.map((plan) => this.display(plan.restoredReal!));
+    const shownText =
+      restoredShown.length > 2
+        ? `${restoredShown.slice(0, 2).join('、')} 等 ${restoredShown.length} 个目录`
+        : restoredShown.join('、');
+
+    if (!entry.enable) {
       const stoppedNames = entry.stoppedAgentIds.map((id) => this.agentName(id)).join('、');
-      const restoredShown = plans.map((plan) => this.display(plan.restoredReal!));
-      const shownText =
-        restoredShown.length > 2
-          ? `${restoredShown.slice(0, 2).join('、')} 等 ${restoredShown.length} 个目录`
-          : restoredShown.join('、');
       const message = stoppedNames
         ? `已撤销：「${skillName}」已迁回 ${shownText}，${stoppedNames} 恢复原位可见。`
         : `已撤销纳入管理：「${skillName}」已迁回 ${shownText}。`;
@@ -3940,7 +4551,77 @@ export class SkillshelfService {
         message,
         snapshot,
       };
-    });
+    }
+
+    const enable = entry.enable;
+    const targetAgentName = this.agentName(enable.agentId);
+    const targetScopeLabel = this.scopeLabel(enable.scopeKey);
+    const ownerScope = restoredSkill?.ownerScope ?? '';
+    const newTargetGone = !snapshot.activations.some(
+      (item) =>
+        item.skillId === entry.skillId &&
+        item.agentId === enable.agentId &&
+        item.scopeKey === enable.scopeKey,
+    );
+    const retainedGone = enable.retainedAgentIds.every(
+      (agentId) =>
+        !snapshot.activations.some(
+          (item) =>
+            item.skillId === entry.skillId && item.agentId === agentId && item.scopeKey === ownerScope,
+        ),
+    );
+    const readersRestored =
+      Boolean(ownerScope) &&
+      enable.affectedReaderIds.every((agentId) =>
+        this.isScopeActuallyActive(snapshot, entry.skillId, agentId, ownerScope),
+      );
+    const oldScopesRestored = enable.oldScopeKeys.every(
+      (scopeKey) =>
+        this.isRelationActive(snapshot, entry.skillId, enable.agentId, scopeKey) &&
+        this.isScopeActuallyActive(snapshot, entry.skillId, enable.agentId, scopeKey),
+    );
+    const problems = [...cleanupIssues, ...oldScopeIssues];
+    if (!restoredAll) problems.push('本体没有完全迁回原位置');
+    if (!newTargetGone) problems.push(`${targetAgentName} 在「${targetScopeLabel}」的新链接未移除`);
+    if (!retainedGone) problems.push('保留链接未全部移除');
+    if (!readersRestored) problems.push('受影响的 Agent 没有全部恢复原位可见');
+    if (!oldScopesRestored) problems.push(`${targetAgentName} 的旧范围启用未完全恢复`);
+    const verified = problems.length === 0;
+    if (verified) {
+      const affectedNames = enable.affectedReaderIds.map((id) => this.agentName(id)).join('、');
+      const oldLabels = enable.oldScopeKeys.map((scope) => `「${this.scopeLabel(scope)}」`).join('、');
+      const parts = [
+        `已撤销：已撤回 ${targetAgentName} 在「${targetScopeLabel}」的启用，本体已迁回原位置`,
+        ...(affectedNames ? [`${affectedNames} 恢复原位可见`] : []),
+      ];
+      const message = `${parts.join('；')}。${
+        enable.oldScopeKeys.length > 0 ? ` ${targetAgentName} 在${oldLabels}的启用已恢复。` : ''
+      }`;
+      return { verified: true, outcome: 'active', message, snapshot };
+    }
+    const actual: string[] = [
+      `${targetScopeLabel}：${this.isScopeActuallyActive(snapshot, entry.skillId, enable.agentId, enable.scopeKey) ? '仍生效' : '未生效'}`,
+      ...enable.oldScopeKeys.map(
+        (scope) =>
+          `${this.scopeLabel(scope)}：${
+            this.isScopeActuallyActive(snapshot, entry.skillId, enable.agentId, scope) ? '已生效' : '未生效'
+          }`,
+      ),
+      ...(ownerScope
+        ? enable.affectedReaderIds.map(
+            (agentId) =>
+              `${this.agentName(agentId)}：${
+                this.isScopeActuallyActive(snapshot, entry.skillId, agentId, ownerScope) ? '可见' : '不可见'
+              }`,
+          )
+        : []),
+    ];
+    return {
+      verified: false,
+      outcome: 'broken',
+      message: `撤销未完成：${problems.join('；')}。当前状态：${actual.join('；')}。`,
+      snapshot,
+    };
   }
 
   /* ---------------------------------------------------------------------- */

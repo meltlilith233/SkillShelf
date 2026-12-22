@@ -290,12 +290,48 @@ export interface ActivationRequest {
   replaceConflicts?: boolean;
 }
 
+export interface ActivationScopeStateView {
+  scopeKey: ScopeKey;
+  scopeLabel: string;
+  /** True when the returned snapshot confirms the Agent can actually use the skill here. */
+  active: boolean;
+}
+
+export interface ActivationRestoreScopeView {
+  scopeKey: ScopeKey;
+  scopeLabel: string;
+  /** True only after a fresh reconciliation confirms the old scope is active again. */
+  restored: boolean;
+  message?: string;
+}
+
+export interface ActivationRecoveryView {
+  skillId: string;
+  skillName: string;
+  agentId: string;
+  agentName: string;
+  targetScopeKey: ScopeKey;
+  targetScopeLabel: string;
+  oldScopes: ActivationRestoreScopeView[];
+  allRestored: boolean;
+  /** Reconciled state of the target scope and every old scope. */
+  states: ActivationScopeStateView[];
+  /** Set while retrying the restore can still help. */
+  retryToken?: string;
+}
+
+export interface RetryActivationRecoveryRequest {
+  retryToken: string;
+}
+
 export interface ActivationResult {
   verified: boolean;
   outcome: ActivationOutcome;
   message: string;
   snapshot: Snapshot;
   undoToken?: string;
+  /** Present when a cross-scope move had to restore the scopes it moved away from. */
+  recovery?: ActivationRecoveryView;
 }
 
 export interface UndoRequest {
@@ -329,15 +365,42 @@ export interface ConvertNativeSkillResult extends ActivationResult {
 
 export type BatchItemOutcome = 'ok' | 'skipped' | 'failed';
 
+export interface AdoptEnableOptions {
+  agentId: string;
+  scopeKey: ScopeKey;
+  replaceConflicts?: boolean;
+  /** Keep other Agents that directly read the moved directory visible in the skill's owner scope. Default true. */
+  keepOtherReaders?: boolean;
+}
+
+export interface AgentScopeReferenceView {
+  agentId: string;
+  agentName: string;
+  scopeKey: ScopeKey;
+  scopeLabel: string;
+}
+
+export interface AdoptEnableResultView {
+  agentId: string;
+  agentName: string;
+  scopeKey: ScopeKey;
+  scopeLabel: string;
+  movedFromScopes: Array<{ scopeKey: ScopeKey; scopeLabel: string }>;
+  retainedAgents: AgentScopeReferenceView[];
+  lostAgents: AgentScopeReferenceView[];
+}
+
 /**
  * Take an in-place skill under management: move its Home into SkillShelf's
  * library so its visibility becomes link-controlled and it can be enabled in
  * any scope. With `agentId`, also turn that Agent off after adoption (the
- * "停用" action on a native Agent).
+ * "停用" action on a native Agent). With `enable`, adopt and enable for one
+ * Agent and scope as one atomic operation, retaining other readers by default.
  */
 export interface AdoptSkillRequest {
   skillId: string;
   agentId?: string;
+  enable?: AdoptEnableOptions;
 }
 
 export interface StoppedAgentView {
@@ -360,6 +423,8 @@ export interface AdoptSkillResult extends ActivationResult {
   movedProjections: ConvertedProjectionView[];
   /** Agents that lost native visibility because the directory they read was moved. */
   stoppedAgents: StoppedAgentView[];
+  /** Set for the combined adopt-and-enable operation. */
+  enable?: AdoptEnableResultView;
 }
 
 export interface BatchSummary {
@@ -784,6 +849,7 @@ export const IPC_CHANNELS = {
   convertNativeSkill: 'skillshelf:convert-native-skill',
   adoptSkill: 'skillshelf:adopt-skill',
   undo: 'skillshelf:undo',
+  retryActivationRecovery: 'skillshelf:retry-activation-recovery',
   resolveIssue: 'skillshelf:resolve-issue',
   addWorkspace: 'skillshelf:add-workspace',
   removeWorkspace: 'skillshelf:remove-workspace',
@@ -819,6 +885,7 @@ export interface SkillshelfApi {
   deleteTrashEntry(input: DeleteTrashEntryRequest): Promise<IpcResult<MutationResult>>;
   emptyTrash(): Promise<IpcResult<MutationResult>>;
   undo(input: UndoRequest): Promise<IpcResult<ActivationResult>>;
+  retryActivationRecovery(input: RetryActivationRecoveryRequest): Promise<IpcResult<ActivationResult>>;
   resolveIssue(input: ResolveIssueRequest): Promise<IpcResult<MutationResult>>;
   addWorkspace(input: AddWorkspaceRequest): Promise<IpcResult<AddWorkspaceResult>>;
   removeWorkspace(input: RemoveWorkspaceRequest): Promise<IpcResult<RemoveWorkspaceResult>>;

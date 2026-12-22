@@ -49,6 +49,14 @@ const convertNativeSkillSchema = z.object({
 const adoptSkillSchema = z.object({
   skillId: z.string(),
   agentId: z.string().optional(),
+  enable: z
+    .object({
+      agentId: z.string(),
+      scopeKey: z.string(),
+      replaceConflicts: z.boolean().optional(),
+      keepOtherReaders: z.boolean().optional(),
+    })
+    .optional(),
 });
 
 const installSourceSkillsSchema = z.object({
@@ -71,6 +79,7 @@ const batchRemoveSkillsSchema = z.object({
 const trashEntrySchema = z.object({ entryId: z.string() });
 
 const undoSchema = z.object({ undoToken: z.string() });
+const retryRecoverySchema = z.object({ retryToken: z.string() });
 
 const resolveIssueSchema = z.object({
   issueId: z.string(),
@@ -157,6 +166,9 @@ export function registerIpc(context: IpcContext): void {
   handle(IPC_CHANNELS.deleteTrashEntry, (raw) => service.deleteTrashEntry(parse(trashEntrySchema, raw)));
   handle(IPC_CHANNELS.emptyTrash, () => service.emptyTrash());
   handle(IPC_CHANNELS.undo, (raw): Promise<ActivationResult> => service.undo(parse(undoSchema, raw)));
+  handle(IPC_CHANNELS.retryActivationRecovery, (raw): Promise<ActivationResult> =>
+    service.retryActivationRecovery(parse(retryRecoverySchema, raw)),
+  );
   handle(IPC_CHANNELS.resolveIssue, (raw): Promise<MutationResult> =>
     service.resolveIssue(parse(resolveIssueSchema, raw)),
   );

@@ -162,7 +162,9 @@ test('enables an in-place workspace skill in global scope by adopting it into th
   await expect(
     globalRow.getByRole('button', { name: /Claude · film-review：已启用并验证生效。点击停用/ }),
   ).toBeVisible();
-  const toast = page.locator('[data-sonner-toast]').filter({ hasText: '已为 Claude Code 在全局启用「film-review」' });
+  const toast = page.locator('[data-sonner-toast]').filter({
+    hasText: '已将「film-review」纳入管理；Claude Code 已在「全局」启用',
+  });
   await expect(toast).toContainText('本体');
   await expect(toast).toContainText(/library[\\/]workspaces/);
   expect(session.errors).toEqual([]);

@@ -232,6 +232,53 @@ export function nativeStopImpact(
   return { copies, stoppedAgents };
 }
 
+export interface AdoptEnableImpact {
+  /** Primary in-place copy that adoption moves into the managed library. */
+  movedCopy: SkillCopyView | undefined;
+  /** True when the target Agent itself directly reads the copy that will move. */
+  targetReadsMovedCopy: boolean;
+  /** Other Agents losing their native visibility unless a link keeps them visible. */
+  otherReaders: AgentView[];
+}
+
+/**
+ * What adopting the primary in-place copy to enable one Agent in another scope
+ * does to the other Agents that directly read that copy in the owner scope.
+ * Matches the backend rule: another copy or an existing effective link keeps an
+ * Agent visible, so it is not counted as affected.
+ */
+export function adoptEnableImpact(
+  snapshot: Snapshot,
+  skill: SkillView,
+  targetAgentId: string,
+): AdoptEnableImpact {
+  const movedCopy =
+    skill.copies[0] ??
+    ({ path: skill.homePath, displayPath: skill.homeDisplayPath, managed: skill.placement === 'managed' } as SkillCopyView);
+  const normalize = (value: string): string => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  const movedPaths = new Set([normalize(movedCopy.path)]);
+  if (movedCopy.originPath) movedPaths.add(normalize(movedCopy.originPath));
+  const readsOnlyMovedCopy = (agentId: string): boolean => {
+    const cell = getEffective(snapshot, skill.id, agentId, skill.ownerScope);
+    if (!cell?.visible || cell.via !== 'native') return false;
+    const nativePaths = nativeCopyPaths(cell);
+    if (nativePaths.length === 0) return false;
+    if (!nativePaths.every((item) => movedPaths.has(item))) return false;
+    const hasExistingLink = snapshot.activations.some(
+      (relation) =>
+        relation.skillId === skill.id &&
+        relation.agentId === agentId &&
+        (relation.status === 'active' || relation.status === 'partial'),
+    );
+    return !hasExistingLink;
+  };
+  const targetReadsMovedCopy = readsOnlyMovedCopy(targetAgentId);
+  const otherReaders = snapshot.agents.filter(
+    (agent) => agent.id !== targetAgentId && readsOnlyMovedCopy(agent.id),
+  );
+  return { movedCopy, targetReadsMovedCopy, otherReaders };
+}
+
 /** Agent names that directly read the given copy directory in the skill's owner scope. */
 export function readersForCopy(
   snapshot: Snapshot,

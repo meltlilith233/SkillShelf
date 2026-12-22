@@ -184,9 +184,14 @@ test('keeps workspace skills on their shelf, enables other scopes through confir
   await page.locator('.workspace-inherit-note').getByRole('button', { name: '查看全局' }).click();
   await expect(page.locator('.scope-switch__item[aria-pressed="true"]')).toContainText('全局');
   await expect(page.locator('.display-title')).toHaveText('技能库');
-  await waitForInventory(page, 1);
+  await waitForInventory(page, 2);
   await expect(skillRow(page, 'release-checklist')).toBeVisible();
-  await expect(skillRow(page, 'quiet-notes')).toHaveCount(0);
+  await expect(skillRow(page, 'quiet-notes')).toBeVisible();
+  await expect(
+    skillRow(page, 'quiet-notes').getByRole('button', {
+      name: /DSH · quiet-notes：已启用并验证生效。点击停用/,
+    }),
+  ).toBeVisible();
   await expect(skillRow(page, 'project-skill')).toHaveCount(0);
   await selectScope(page, '阿尔法计划');
   await waitForInventory(page, 2);

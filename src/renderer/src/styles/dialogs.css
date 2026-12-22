@@ -950,3 +950,21 @@
 .shelf-picker__item .skill-row__bookmarks {
   flex: none;
 }
+
+.confirm__option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 9px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.confirm__option label {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink);
+  cursor: pointer;
+}

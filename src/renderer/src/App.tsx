@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as Checkbox from '@radix-ui/react-checkbox';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as TooltipPrimitive from '@radix-ui/react-tooltip';
+import { Check, CircleAlert } from 'lucide-react';
 import { Toaster, toast } from 'sonner';
 import type {
+  ActivationRecoveryView,
   ActivationRequest,
   ActivationResult,
   ActivationView,
@@ -23,6 +26,7 @@ import { api, errorMessage, hasBridge } from './lib/api';
 import { cn } from './lib/cn';
 import {
   activationKey,
+  adoptEnableImpact,
   ALL_SCOPE,
   collectAttentions,
   conflictingRelationsFor,
@@ -102,6 +106,11 @@ export default function App() {
   const [flowDialog, setFlowDialog] = useState<FlowDialog | null>(null);
   const [flowBusy, setFlowBusy] = useState(false);
   const [flowError, setFlowError] = useState<string | null>(null);
+  const [keepOtherReaders, setKeepOtherReaders] = useState(true);
+  const [dropConfirm, setDropConfirm] = useState(false);
+  const [recoveryNotice, setRecoveryNotice] = useState<ActivationRecoveryView | null>(null);
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const mainRef = useRef<HTMLElement>(null);
@@ -288,6 +297,7 @@ export default function App() {
       try {
         const result = await api.setActivation(input);
         adopt(result.snapshot);
+        if (result.recovery) return result;
         const current = snapshotRef.current;
         const agent = current?.agents.find((item) => item.id === input.agentId);
         const skill = current?.skills.find((item) => item.id === input.skillId);
@@ -427,6 +437,8 @@ export default function App() {
       const conflicts = conflictingRelationsFor(current, skill.id, agent.id, targetScope);
       setFlowError(null);
       if (skill.placement === 'in-place' && targetScope !== skill.ownerScope) {
+        setKeepOtherReaders(true);
+        setDropConfirm(false);
         setFlowDialog({ kind: 'adopt-enable', skill, agent, scopeKey: targetScope, conflicts });
         return;
       }
@@ -501,50 +513,6 @@ export default function App() {
     [requestEnable, setActivation],
   );
 
-  const undoAdoptEnable = useCallback(
-    async (params: {
-      undoToken: string;
-      skillId: string;
-      agentId: string;
-      scopeKey: ScopeKey;
-      restoreScopes: ScopeKey[];
-    }): Promise<void> => {
-      try {
-        try {
-          const disabled = await api.setActivation({
-            skillId: params.skillId,
-            agentId: params.agentId,
-            scopeKey: params.scopeKey,
-            enabled: false,
-          });
-          adopt(disabled.snapshot);
-        } catch {
-          // The new-scope activation may already be gone; adoption undo can still proceed.
-        }
-        const undone = await api.undo({ undoToken: params.undoToken });
-        adopt(undone.snapshot);
-        for (const oldScope of params.restoreScopes) {
-          try {
-            const restored = await api.setActivation({
-              skillId: params.skillId,
-              agentId: params.agentId,
-              scopeKey: oldScope,
-              enabled: true,
-            });
-            adopt(restored.snapshot);
-          } catch {
-            // Best effort: the adoption itself was already reverted.
-          }
-        }
-        if (undone.verified) toast.success(undone.message?.trim() || '已撤销');
-        else toast.warning(undone.message?.trim() || '已撤销，但生效状态需要留意');
-      } catch (error) {
-        toast.error('无法撤销', { description: errorMessage(error) });
-      }
-    },
-    [adopt],
-  );
-
   const confirmFlow = useCallback(async (): Promise<void> => {
     const dialog = flowDialog;
     if (!dialog || flowBusy) return;
@@ -569,80 +537,63 @@ export default function App() {
           enabled: true,
           replaceConflicts: true,
         });
-        if (result && (result.verified || result.outcome === 'active' || result.outcome === 'partial')) {
-          setFlowDialog(null);
-        } else if (result) {
-          setFlowError(result.message);
+        if (result) {
+          if (result.recovery && !result.recovery.allRestored) {
+            setFlowDialog(null);
+            setRecoveryError(null);
+            setRecoveryNotice(result.recovery);
+            return;
+          }
+          if (result.verified || result.outcome === 'active' || result.outcome === 'partial') {
+            setFlowDialog(null);
+          } else {
+            setFlowError(result.message);
+          }
         } else {
           setFlowError('操作没有完成，请重试。');
         }
         return;
       }
-      // adopt-enable: move the in-place Home into the managed library, then enable in the new scope.
+      // adopt-enable: adopt the in-place Home, enable the target Agent and keep other readers in one backend operation.
+      const current = snapshotRef.current;
+      const impact = current
+        ? adoptEnableImpact(current, dialog.skill, dialog.agent.id)
+        : { movedCopy: undefined, targetReadsMovedCopy: false, otherReaders: [] };
+      if (impact.otherReaders.length > 0 && !keepOtherReaders && !dropConfirm) {
+        setDropConfirm(true);
+        return;
+      }
       const pendingKey = `adopt:${dialog.skill.id}`;
       setPendingActivations((prev) => new Set(prev).add(pendingKey));
       try {
-        let adopted: AdoptSkillResult;
+        let result: AdoptSkillResult;
         try {
-          adopted = await api.adoptSkill({ skillId: dialog.skill.id });
-          adopt(adopted.snapshot);
+          result = await api.adoptSkill({
+            skillId: dialog.skill.id,
+            enable: {
+              agentId: dialog.agent.id,
+              scopeKey: dialog.scopeKey,
+              ...(dialog.conflicts.length > 0 ? { replaceConflicts: true } : {}),
+              keepOtherReaders,
+            },
+          });
         } catch (error) {
           setFlowError(errorMessage(error));
           return;
         }
-        if (!adopted.verified) {
-          setFlowError(adopted.message);
+        adopt(result.snapshot);
+        if (!result.verified) {
+          setFlowError(result.message);
           return;
         }
-        const rollbackAdoption = async (): Promise<string> => {
-          if (!adopted.undoToken) return '';
-          try {
-            const undone = await api.undo({ undoToken: adopted.undoToken });
-            adopt(undone.snapshot);
-            return ' 已恢复原状。';
-          } catch (undoError) {
-            return ` 恢复原状失败：${errorMessage(undoError)}`;
-          }
-        };
-        let enabled: ActivationResult;
-        try {
-          enabled = await api.setActivation({
-            skillId: dialog.skill.id,
-            agentId: dialog.agent.id,
-            scopeKey: dialog.scopeKey,
-            enabled: true,
-            ...(dialog.conflicts.length > 0 ? { replaceConflicts: true } : {}),
-          });
-          adopt(enabled.snapshot);
-        } catch (error) {
-          const rollbackNote = await rollbackAdoption();
-          setFlowError(`${errorMessage(error)}${rollbackNote}`);
-          return;
-        }
-        if (!enabled.verified) {
-          const rollbackNote = await rollbackAdoption();
-          setFlowError(`${enabled.message}${rollbackNote}`);
-          return;
-        }
-        const current = snapshotRef.current;
-        const targetScopeName = current ? scopeLabel(current, dialog.scopeKey) : '工作区';
-        const relation = current?.activations.find(
-          (item) =>
-            item.skillId === dialog.skill.id &&
-            item.agentId === dialog.agent.id &&
-            item.scopeKey === dialog.scopeKey,
-        );
-        const targetPaths = [...new Set((relation?.targets ?? []).map((target) => target.displayPath))];
+        setFlowDialog(null);
         const description = [
-          `本体 ${adopted.originDisplayPath} → ${adopted.managedHomeDisplayPath}`,
-          targetPaths.length > 0 ? `写入 ${targetPaths.join('、')}` : null,
+          `本体 ${result.originDisplayPath} → ${result.managedHomeDisplayPath}`,
           dialog.agent.effectiveWhen ? `生效：${dialog.agent.effectiveWhen}` : null,
         ]
           .filter((part): part is string => Boolean(part))
           .join(' · ');
-        const title = enabled.message?.trim() || `已为 ${dialog.agent.name} 在「${targetScopeName}」启用「${dialog.skill.name}」`;
-        const restoreScopes = dialog.conflicts.map((item) => item.scopeKey);
-        const undoToken = adopted.undoToken;
+        const undoToken = result.undoToken;
         const options = {
           description,
           duration: 12000,
@@ -651,21 +602,14 @@ export default function App() {
                 action: {
                   label: '撤销',
                   onClick: () => {
-                    void undoAdoptEnable({
-                      undoToken,
-                      skillId: dialog.skill.id,
-                      agentId: dialog.agent.id,
-                      scopeKey: dialog.scopeKey,
-                      restoreScopes,
-                    });
+                    void undoActivation(undoToken);
                   },
                 },
               }
             : {}),
         };
-        if (enabled.outcome === 'partial') toast.warning(title, options);
-        else toast.success(title, options);
-        setFlowDialog(null);
+        if (result.outcome === 'partial') toast.warning(result.message, options);
+        else toast.success(result.message, options);
       } finally {
         setPendingActivations((prev) => {
           const next = new Set(prev);
@@ -676,7 +620,37 @@ export default function App() {
     } finally {
       setFlowBusy(false);
     }
-  }, [adopt, adoptSkill, flowBusy, flowDialog, setActivation, undoAdoptEnable]);
+  }, [adopt, adoptSkill, dropConfirm, flowBusy, flowDialog, keepOtherReaders, setActivation, undoActivation]);
+
+  const retryRecovery = useCallback(async (): Promise<void> => {
+    const notice = recoveryNotice;
+    if (!notice?.retryToken || recoveryBusy) return;
+    setRecoveryBusy(true);
+    setRecoveryError(null);
+    try {
+      const result = await api.retryActivationRecovery({ retryToken: notice.retryToken });
+      adopt(result.snapshot);
+      if (result.verified) {
+        setRecoveryNotice(null);
+        toast.success(result.message);
+        return;
+      }
+      if (result.recovery) setRecoveryNotice(result.recovery);
+      setRecoveryError(result.message);
+    } catch (error) {
+      setRecoveryError(errorMessage(error));
+    } finally {
+      setRecoveryBusy(false);
+    }
+  }, [adopt, recoveryBusy, recoveryNotice]);
+
+  const viewRecoveryDetail = useCallback((): void => {
+    const notice = recoveryNotice;
+    if (!notice) return;
+    setRecoveryNotice(null);
+    setRecoveryError(null);
+    openSkill(notice.skillId);
+  }, [openSkill, recoveryNotice]);
 
   const resolveIssue = useCallback(
     async (issueId: string, action: IssueActionId): Promise<IssueResolution> => {
@@ -937,12 +911,33 @@ export default function App() {
     if (flowDialog.kind === 'adopt-enable') {
       const managedPath =
         flowDialog.skill.managedHomeDisplayPath ?? `受管库 library/local/${flowDialog.skill.name}`;
+      const ownerLabel = scopeLabel(snapshot, flowDialog.skill.ownerScope);
+      const impact = adoptEnableImpact(snapshot, flowDialog.skill, flowDialog.agent.id);
+      const otherNames = impact.otherReaders.map((agent) => agent.name).join('、');
       const conflictsText =
         flowDialog.conflicts.length > 0
           ? `同时会停用${flowDialog.conflicts
               .map((item) => `「${scopeLabel(snapshot, item.scopeKey)}」`)
               .join('、')}的 ${flowDialog.agent.name}（移除对应投影），因为同一个 Agent 不能同时在全局和工作区启用。`
           : '';
+      if (dropConfirm && impact.otherReaders.length > 0) {
+        return {
+          kicker: '确认不保留其他 Agent 的访问',
+          title: `确认让 ${otherNames} 失去「${flowDialog.skill.name}」的原范围可见？`,
+          confirmLabel: '确认不保留并启用',
+          cancelLabel: '返回',
+          description: (
+            <>
+              你已取消“保留其他 Agent 原范围访问”。迁移「{flowDialog.skill.name}」后，
+              <strong>{otherNames} 将不能再在「{ownerLabel}」看到该技能</strong>
+              ；共享目录里的真实文件夹会被移走，也不会再为他们建立链接。
+              {flowDialog.agent.name} 仍会在「{targetScopeName}」启用。操作可以撤销。
+            </>
+          ),
+          children: null,
+        };
+      }
+      const keepChecked = keepOtherReaders;
       return {
         kicker: '跨范围启用原位技能',
         title: `在「${targetScopeName}」启用前先纳入管理「${flowDialog.skill.name}」？`,
@@ -952,9 +947,58 @@ export default function App() {
           <>
             原位技能要加入原位置以外的范围，需要先把本体从 <code>{flowDialog.skill.homeDisplayPath}</code> 迁入{' '}
             <code>{managedPath}</code>，<strong>原位置不再保留真实文件夹</strong>；其他已启用的 Agent
-            链接会改指新位置。{conflictsText}随后会为 {flowDialog.agent.name} 在「{targetScopeName}」启用。操作可以撤销。
+            链接会改指新位置。{conflictsText}
+            <ul className="confirm__facts">
+              <li>
+                <strong>目标{flowDialog.agent.name}</strong>
+                将在「{targetScopeName}」启用
+                {impact.targetReadsMovedCopy
+                  ? '；它当前也直接读取该目录，启用后只在新范围生效，不在原范围保留链接。'
+                  : '。'}
+              </li>
+              {impact.otherReaders.length > 0 ? (
+                <>
+                  <li>
+                    <strong>其他读取者</strong>
+                    {otherNames} 当前也直接读取将迁移的目录。
+                  </li>
+                  <li>
+                    <strong>{keepChecked ? '保留' : '已取消保留'}</strong>
+                    {keepChecked
+                      ? `会为 ${otherNames} 在各自根目录建立指向受管本体的链接，他们仍可在「${ownerLabel}」使用。`
+                      : `不会建立链接，迁移后 ${otherNames} 将在「${ownerLabel}」失去可见。`}
+                  </li>
+                </>
+              ) : (
+                <li>
+                  <strong>其他读取者</strong>
+                  没有其他 Agent 直接读取将迁移的目录。
+                </li>
+              )}
+            </ul>
           </>
         ),
+        children:
+          impact.otherReaders.length > 0 ? (
+            <div className="confirm__option">
+              <Checkbox.Root
+                id={`keep-readers-${flowDialog.skill.id}`}
+                className="checkbox"
+                checked={keepChecked}
+                onCheckedChange={(checked) => {
+                  setKeepOtherReaders(checked === true);
+                  setDropConfirm(false);
+                }}
+              >
+                <Checkbox.Indicator className="checkbox__indicator">
+                  <Check size={12} strokeWidth={2.8} aria-hidden="true" />
+                </Checkbox.Indicator>
+              </Checkbox.Root>
+              <label htmlFor={`keep-readers-${flowDialog.skill.id}`}>
+                保留 {otherNames} 在「{ownerLabel}」的访问
+              </label>
+            </div>
+          ) : null,
       };
     }
     const fromLabels = flowDialog.fromScopes
@@ -1024,7 +1068,12 @@ export default function App() {
           <ConfirmDialog
             open={flowDialog !== null}
             onOpenChange={(open) => {
-              if (!open && !flowBusy) setFlowDialog(null);
+              if (open || flowBusy) return;
+              if (flowDialog?.kind === 'adopt-enable' && dropConfirm) {
+                setDropConfirm(false);
+                return;
+              }
+              setFlowDialog(null);
             }}
             kicker={flowCopy?.kicker}
             title={flowCopy?.title ?? ''}
@@ -1035,7 +1084,94 @@ export default function App() {
             error={flowError}
             onConfirm={() => void confirmFlow()}
             description={flowCopy?.description ?? ''}
-          />
+          >
+            {flowCopy?.children}
+          </ConfirmDialog>
+
+          {recoveryNotice ? (
+            <Dialog.Root
+              open
+              onOpenChange={(open) => {
+                if (!open && !recoveryBusy) {
+                  setRecoveryNotice(null);
+                  setRecoveryError(null);
+                }
+              }}
+            >
+              <Dialog.Portal>
+                <Dialog.Overlay className="dialog-overlay" />
+                <Dialog.Content className="dialog-content dialog-content--sm confirm-dialog">
+                  <p className="dialog-kicker dialog-kicker--danger">
+                    <span className="overline__rule" aria-hidden="true" />
+                    跨范围移动未完成
+                  </p>
+                  <Dialog.Title className="dialog-title">
+                    原范围没有恢复：{recoveryNotice.agentName} · 「{recoveryNotice.skillName}」
+                  </Dialog.Title>
+                  <Dialog.Description className="dialog-desc confirm-dialog__desc">
+                    没有迁移到「{recoveryNotice.targetScopeLabel}」，恢复原范围时也失败。以下是从当前文件夹重新核对后的实际状态：
+                  </Dialog.Description>
+                  <ul className="confirm__facts" aria-label="各范围实际状态">
+                    {recoveryNotice.states.map((state) => (
+                      <li key={state.scopeKey}>
+                        <strong>{state.scopeLabel}</strong>
+                        {state.active ? '已生效' : '未生效'}
+                      </li>
+                    ))}
+                  </ul>
+                  {recoveryNotice.oldScopes.some((item) => !item.restored) ? (
+                    <ul className="confirm__list" aria-label="未恢复的原范围">
+                      {recoveryNotice.oldScopes
+                        .filter((item) => !item.restored)
+                        .map((item) => (
+                          <li key={item.scopeKey}>
+                            <span className="confirm__list-name">{item.scopeLabel}</span>
+                            <span className="confirm__list-meta">未恢复</span>
+                            {item.message ? <code>{item.message}</code> : null}
+                          </li>
+                        ))}
+                    </ul>
+                  ) : null}
+                  {recoveryError ? (
+                    <p className="inline-error" role="alert">
+                      <CircleAlert size={15} aria-hidden="true" />
+                      <span>{recoveryError}</span>
+                    </p>
+                  ) : null}
+                  <div className="dialog-actions">
+                    <button
+                      type="button"
+                      className="btn btn--quiet"
+                      disabled={recoveryBusy}
+                      onClick={() => {
+                        setRecoveryNotice(null);
+                        setRecoveryError(null);
+                      }}
+                    >
+                      关闭
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--quiet"
+                      disabled={recoveryBusy}
+                      onClick={viewRecoveryDetail}
+                    >
+                      查看详情
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--primary"
+                      disabled={recoveryBusy || !recoveryNotice.retryToken}
+                      aria-busy={recoveryBusy || undefined}
+                      onClick={() => void retryRecovery()}
+                    >
+                      {recoveryBusy ? '重试中…' : '重试恢复原范围'}
+                    </button>
+                  </div>
+                </Dialog.Content>
+              </Dialog.Portal>
+            </Dialog.Root>
+          ) : null}
 
           <Toaster
             theme={resolvedTheme}

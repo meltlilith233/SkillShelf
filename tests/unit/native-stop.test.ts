@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ActivationView, AgentView, EffectiveCell, Snapshot } from '../../src/shared/contracts';
-import { nativeStopImpact, readersForCopy } from '../../src/renderer/src/lib/derive';
+import { adoptEnableImpact, nativeStopImpact, readersForCopy } from '../../src/renderer/src/lib/derive';
 
 function agent(id: string, name: string): AgentView {
   return {
@@ -133,5 +133,30 @@ describe('native stop impact', () => {
     const skill = snap.skills[0]!;
     expect(readersForCopy(snap, skill, { path: SHARED })).toEqual(['DSH', 'Codex']);
     expect(readersForCopy(snap, skill, { path: CLAUDE })).toEqual(['Claude Code']);
+  });
+});
+
+
+describe('adopt-enable impact', () => {
+  it('lists the other Agents reading the primary copy that adoption moves', () => {
+    const snap = snapshot();
+    const skill = snap.skills[0]!;
+    const impact = adoptEnableImpact(snap, skill, 'claude-code');
+    expect(impact.movedCopy?.path).toBe(SHARED);
+    expect(impact.targetReadsMovedCopy).toBe(false);
+    expect(impact.otherReaders.map((agent) => agent.id)).toEqual(['dsh', 'codex']);
+  });
+
+  it('does not count a reader kept visible by an existing effective link', () => {
+    const snap = snapshot([relationForAgent('codex', 'active')]);
+    const impact = adoptEnableImpact(snap, snap.skills[0]!, 'claude-code');
+    expect(impact.otherReaders.map((agent) => agent.id)).toEqual(['dsh']);
+  });
+
+  it('marks the target as a direct reader when it also reads the moved copy', () => {
+    const snap = snapshot();
+    const impact = adoptEnableImpact(snap, snap.skills[0]!, 'dsh');
+    expect(impact.targetReadsMovedCopy).toBe(true);
+    expect(impact.otherReaders.map((agent) => agent.id)).toEqual(['codex']);
   });
 });

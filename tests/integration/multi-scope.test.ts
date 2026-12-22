@@ -359,4 +359,409 @@ describe('multi-scope activation', () => {
     expect(crossScope.results[0]?.message).toContain('纳入管理');
     expect(await pathExists(path.join(box.home, '.codex', 'skills', 'project-local'))).toBe(false);
   });
+
+  it('adopts a shared in-place skill while keeping other readers visible in the original scope', async () => {
+    await writeSkill(box.skillsDir, 'shared-keep');
+    const demo = await addNamedWorkspace('project-shared-keep', 'Demo');
+    const scanned = await box.service.scan();
+    const skill = scanned.skills.find((item) => item.name === 'shared-keep')!;
+    const originalHome = skill.homePath;
+    expect(scanned.effective[skill.id]!['dsh']!.global).toMatchObject({ visible: true, via: 'native' });
+    expect(scanned.effective[skill.id]!['codex']!.global).toMatchObject({ visible: true, via: 'native' });
+    expect(scanned.effective[skill.id]!['claude-code']!.global.visible).toBe(false);
+
+    const result = await box.service.adoptSkill({
+      skillId: skill.id,
+      enable: { agentId: 'claude-code', scopeKey: demo.ws },
+    });
+    expect(result.verified).toBe(true);
+    expect(result.outcome).toBe('active');
+    expect(result.undoToken).toBeTruthy();
+    expect(result.enable?.retainedAgents.map((item) => item.agentId).sort()).toEqual(['codex', 'dsh']);
+    expect(result.enable?.lostAgents).toEqual([]);
+    expect(result.message).toContain('DSH');
+    expect(result.message).toContain('Codex');
+    expect(result.message).toContain('仍可在');
+
+    const managedHome = await fs.realpath(path.join(box.data, 'library', 'local', 'shared-keep'));
+    const snapshot = result.snapshot;
+    const after = snapshot.skills.find((item) => item.id === skill.id)!;
+    expect(after.placement).toBe('managed');
+    expect(after.homePath).toBe(managedHome);
+    expect(await pathExists(originalHome)).toBe(false);
+    expect(await fs.realpath(path.join(demo.path, '.claude', 'skills', 'shared-keep'))).toBe(managedHome);
+    expect(await fs.realpath(path.join(box.home, '.dsh', 'skills', 'shared-keep'))).toBe(managedHome);
+    expect(await fs.realpath(path.join(box.home, '.codex', 'skills', 'shared-keep'))).toBe(managedHome);
+    expect(relation(snapshot, skill.id, 'claude-code', demo.ws)?.status).toBe('active');
+    expect(relation(snapshot, skill.id, 'dsh', 'global')?.status).toBe('active');
+    expect(relation(snapshot, skill.id, 'codex', 'global')?.status).toBe('active');
+    expect(snapshot.effective[skill.id]!['dsh']!.global).toMatchObject({
+      visible: true,
+      status: 'available',
+      via: 'global',
+    });
+    expect(snapshot.effective[skill.id]!['dsh']![demo.ws]).toMatchObject({
+      visible: true,
+      status: 'available',
+      via: 'global',
+    });
+    expect(snapshot.effective[skill.id]!['claude-code']![demo.ws]).toMatchObject({
+      visible: true,
+      status: 'available',
+      via: 'workspace',
+    });
+
+    const undone = await box.service.undo({ undoToken: result.undoToken! });
+    expect(undone.verified).toBe(true);
+    expect(undone.message).toContain('DSH');
+    expect(undone.message).toContain('Codex');
+    const restored = undone.snapshot;
+    expect((await fs.lstat(path.join(box.skillsDir, 'shared-keep'))).isDirectory()).toBe(true);
+    expect(await pathExists(managedHome)).toBe(false);
+    expect(await pathExists(path.join(demo.path, '.claude', 'skills', 'shared-keep'))).toBe(false);
+    expect(await pathExists(path.join(box.home, '.dsh', 'skills', 'shared-keep'))).toBe(false);
+    expect(await pathExists(path.join(box.home, '.codex', 'skills', 'shared-keep'))).toBe(false);
+    expect(restored.activations.filter((item) => item.skillId === skill.id)).toHaveLength(0);
+    expect(restored.effective[skill.id]!['dsh']!.global).toMatchObject({ visible: true, via: 'native' });
+    expect(restored.effective[skill.id]!['codex']!.global).toMatchObject({ visible: true, via: 'native' });
+    expect(restored.effective[skill.id]!['claude-code']![demo.ws].visible).toBe(false);
+  });
+
+  it('reports Agents that lose visibility when retention is turned off', async () => {
+    await writeSkill(box.skillsDir, 'shared-drop');
+    const demo = await addNamedWorkspace('project-shared-drop', 'Demo');
+    const scanned = await box.service.scan();
+    const skill = scanned.skills.find((item) => item.name === 'shared-drop')!;
+    const result = await box.service.adoptSkill({
+      skillId: skill.id,
+      enable: { agentId: 'claude-code', scopeKey: demo.ws, keepOtherReaders: false },
+    });
+    expect(result.verified).toBe(true);
+    expect(result.enable?.retainedAgents).toEqual([]);
+    expect(result.enable?.lostAgents.map((item) => item.agentId).sort()).toEqual(['codex', 'dsh']);
+    expect(result.stoppedAgents.map((item) => item.agentId).sort()).toEqual(['codex', 'dsh']);
+    expect(result.message).toContain('DSH');
+    expect(result.message).toContain('Codex');
+    expect(result.message).toContain('不再');
+    expect(await pathExists(path.join(box.home, '.dsh', 'skills', 'shared-drop'))).toBe(false);
+    expect(await pathExists(path.join(box.home, '.codex', 'skills', 'shared-drop'))).toBe(false);
+    expect(await pathExists(path.join(demo.path, '.claude', 'skills', 'shared-drop'))).toBe(true);
+    expect(result.snapshot.effective[skill.id]!['dsh']!.global.visible).toBe(false);
+    expect(result.snapshot.effective[skill.id]!['codex']!.global.visible).toBe(false);
+    expect(relation(result.snapshot, skill.id, 'claude-code', demo.ws)?.status).toBe('active');
+
+    const undone = await box.service.undo({ undoToken: result.undoToken! });
+    expect(undone.verified).toBe(true);
+    expect(undone.snapshot.effective[skill.id]!['dsh']!.global).toMatchObject({ visible: true, via: 'native' });
+    expect(undone.snapshot.effective[skill.id]!['codex']!.global).toMatchObject({ visible: true, via: 'native' });
+  });
+
+  it('rolls the whole adopt-and-enable operation back when a retained reader link is blocked', async () => {
+    await writeSkill(box.skillsDir, 'shared-rollback');
+    const demo = await addNamedWorkspace('project-shared-rollback', 'Demo');
+    await ensureDir(path.join(box.home, '.dsh', 'skills'));
+    const blocker = path.join(box.home, '.dsh', 'skills', 'shared-rollback');
+    await ensureDir(blocker);
+    await fs.writeFile(path.join(blocker, 'notes.txt'), 'keep\n', 'utf8');
+    const scanned = await box.service.scan();
+    const skill = scanned.skills.find((item) => item.name === 'shared-rollback')!;
+    const originalHome = skill.homePath;
+    expect(scanned.effective[skill.id]!['dsh']!.global).toMatchObject({ visible: true, via: 'native' });
+
+    const result = await box.service.adoptSkill({
+      skillId: skill.id,
+      enable: { agentId: 'claude-code', scopeKey: demo.ws },
+    });
+    expect(result.verified).toBe(false);
+    expect(result.outcome).toBe('blocked');
+    expect(result.undoToken).toBeUndefined();
+    expect(result.message).toContain('没有迁移');
+    expect(result.message).toContain('DSH');
+    expect(await pathExists(originalHome)).toBe(true);
+    expect((await fs.lstat(originalHome)).isDirectory()).toBe(true);
+    expect(await pathExists(path.join(box.data, 'library', 'local', 'shared-rollback'))).toBe(false);
+    expect(await pathExists(path.join(demo.path, '.claude', 'skills', 'shared-rollback'))).toBe(false);
+    expect(await pathExists(path.join(box.home, '.codex', 'skills', 'shared-rollback'))).toBe(false);
+    expect(await fs.readFile(path.join(blocker, 'notes.txt'), 'utf8')).toBe('keep\n');
+    expect(result.snapshot.activations.filter((item) => item.skillId === skill.id)).toHaveLength(0);
+    expect(result.snapshot.effective[skill.id]!['dsh']!.global).toMatchObject({ visible: true, via: 'native' });
+    expect(result.snapshot.effective[skill.id]!['codex']!.global).toMatchObject({ visible: true, via: 'native' });
+  });
+
+  it('does not count a reader kept visible by another copy, and does not retain the target Agent', async () => {
+    await writeSkill(box.skillsDir, 'multi-reader');
+    await writeSkill(path.join(box.home, '.codex', 'skills'), 'multi-reader');
+    const demo = await addNamedWorkspace('project-multi-reader', 'Demo');
+    const scanned = await box.service.scan();
+    const skill = scanned.skills.find((item) => item.name === 'multi-reader')!;
+    const sharedReal = await fs.realpath(path.join(box.skillsDir, 'multi-reader'));
+    expect(skill.homePath).toBe(sharedReal);
+
+    const result = await box.service.adoptSkill({
+      skillId: skill.id,
+      enable: { agentId: 'claude-code', scopeKey: demo.ws },
+    });
+    expect(result.verified).toBe(true);
+    expect(result.originPath).toBe(sharedReal);
+    expect(result.enable?.retainedAgents.map((item) => item.agentId)).toEqual(['dsh']);
+    expect(await pathExists(path.join(box.home, '.dsh', 'skills', 'multi-reader'))).toBe(true);
+    expect(await pathExists(path.join(box.home, '.codex', 'skills', 'multi-reader'))).toBe(true);
+    expect((await fs.lstat(path.join(box.home, '.codex', 'skills', 'multi-reader'))).isDirectory()).toBe(true);
+    expect(result.snapshot.effective[skill.id]!['codex']!.global).toMatchObject({ visible: true, via: 'native' });
+    expect(result.snapshot.effective[skill.id]!['dsh']!.global).toMatchObject({ visible: true, via: 'global' });
+
+    // The skill is already managed now; a fresh adopt-enable is rejected before moving anything.
+    await expect(
+      box.service.adoptSkill({
+        skillId: skill.id,
+        enable: { agentId: 'claude-code', scopeKey: demo.ws },
+      }),
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('moves a native reader to the new scope without retaining an old-scope link for it', async () => {
+    await writeSkill(box.skillsDir, 'shared-target');
+    const demo = await addNamedWorkspace('project-shared-target', 'Demo');
+    const scanned = await box.service.scan();
+    const skill = scanned.skills.find((item) => item.name === 'shared-target')!;
+    const result = await box.service.adoptSkill({
+      skillId: skill.id,
+      enable: { agentId: 'dsh', scopeKey: demo.ws },
+    });
+    expect(result.verified).toBe(true);
+    expect(result.enable?.retainedAgents.map((item) => item.agentId)).toEqual(['codex']);
+    expect(result.enable?.lostAgents).toEqual([]);
+    expect(relation(result.snapshot, skill.id, 'dsh', demo.ws)?.status).toBe('active');
+    expect(relation(result.snapshot, skill.id, 'dsh', 'global')).toBeUndefined();
+    expect(result.snapshot.effective[skill.id]!['dsh']![demo.ws]).toMatchObject({
+      visible: true,
+      via: 'workspace',
+    });
+    expect(result.snapshot.effective[skill.id]!['dsh']!.global.visible).toBe(false);
+    expect(result.snapshot.effective[skill.id]!['codex']!.global).toMatchObject({
+      visible: true,
+      via: 'global',
+    });
+    const managedHome = await fs.realpath(path.join(box.data, 'library', 'local', 'shared-target'));
+    expect(await fs.realpath(path.join(demo.path, '.dsh', 'skills', 'shared-target'))).toBe(managedHome);
+    expect(await pathExists(path.join(box.home, '.dsh', 'skills', 'shared-target'))).toBe(false);
+    expect(await fs.realpath(path.join(box.home, '.codex', 'skills', 'shared-target'))).toBe(managedHome);
+  });
+
+  it('restores the old scope and reports the actual state when a cross-scope move is blocked', async () => {
+    await writeSkill(box.skillsDir, 'move-blocked');
+    const film = await addNamedWorkspace('project-move-blocked', 'Film');
+    const scanned = await box.service.scan();
+    const skill = scanned.skills.find((item) => item.name === 'move-blocked')!;
+    await box.service.adoptSkill({ skillId: skill.id });
+    const enabled = await box.service.setActivation({
+      skillId: skill.id,
+      agentId: 'claude-code',
+      scopeKey: 'global',
+      enabled: true,
+    });
+    expect(enabled.verified).toBe(true);
+    const blocker = path.join(film.path, '.claude', 'skills', 'move-blocked');
+    await ensureDir(blocker);
+    await fs.writeFile(path.join(blocker, 'notes.txt'), 'keep\n', 'utf8');
+
+    const move = await box.service.setActivation({
+      skillId: skill.id,
+      agentId: 'claude-code',
+      scopeKey: film.ws,
+      enabled: true,
+      replaceConflicts: true,
+    });
+    expect(move.verified).toBe(false);
+    expect(move.outcome).toBe('blocked');
+    expect(move.undoToken).toBeUndefined();
+    expect(move.message).toContain('没有迁移');
+    expect(move.message).toContain('全局');
+    expect(move.message).toContain('仍然可用');
+    expect(move.recovery?.allRestored).toBe(true);
+    expect(move.recovery?.retryToken).toBeUndefined();
+    expect(move.recovery?.oldScopes).toEqual([{ scopeKey: 'global', scopeLabel: '全局', restored: true }]);
+    expect(move.recovery?.states).toEqual([
+      { scopeKey: film.ws, scopeLabel: 'Film', active: true },
+      { scopeKey: 'global', scopeLabel: '全局', active: true },
+    ]);
+    expect(relation(move.snapshot, skill.id, 'claude-code', 'global')?.status).toBe('active');
+    expect(relation(move.snapshot, skill.id, 'claude-code', film.ws)).toBeUndefined();
+    expect(move.snapshot.effective[skill.id]!['claude-code']!.global).toMatchObject({
+      visible: true,
+      status: 'available',
+    });
+    expect(await fs.readFile(path.join(blocker, 'notes.txt'), 'utf8')).toBe('keep\n');
+    expect(await pathExists(path.join(box.home, '.claude', 'skills', 'move-blocked'))).toBe(true);
+  });
+
+  it('reports both scopes when the new scope and the old scope restore fail, and only claims restored after recheck', async () => {
+    await writeSkill(box.skillsDir, 'double-fail');
+    const scanned = await box.service.scan();
+    const skill = scanned.skills.find((item) => item.name === 'double-fail')!;
+    const adopted = await box.service.adoptSkill({ skillId: skill.id });
+    const managedHome = adopted.managedHomePath;
+    await fs.symlink(
+      managedHome,
+      path.join(box.skillsDir, 'double-fail'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    const demo = await addNamedWorkspace('project-double-fail', 'Demo');
+    await ensureDir(path.join(box.home, '.dsh', 'skills'));
+    const globalBlocker = path.join(box.home, '.dsh', 'skills', 'double-fail');
+    await ensureDir(globalBlocker);
+    await ensureDir(path.join(demo.path, '.dsh', 'skills'));
+    const demoBlocker = path.join(demo.path, '.dsh', 'skills', 'double-fail');
+    await ensureDir(demoBlocker);
+    const before = await box.service.scan();
+    expect(relation(before, skill.id, 'dsh', 'global')?.status).toBe('active');
+    expect(before.effective[skill.id]!['dsh']!.global).toMatchObject({ visible: true, status: 'available' });
+
+    const move = await box.service.setActivation({
+      skillId: skill.id,
+      agentId: 'dsh',
+      scopeKey: demo.ws,
+      enabled: true,
+      replaceConflicts: true,
+    });
+    expect(move.verified).toBe(false);
+    expect(move.outcome).toBe('broken');
+    expect(move.undoToken).toBeUndefined();
+    expect(move.message).toContain('全局');
+    expect(move.message).toContain('Demo');
+    expect(move.message).toContain('未生效');
+    expect(move.recovery?.allRestored).toBe(false);
+    expect(move.recovery?.oldScopes).toEqual([{ scopeKey: 'global', scopeLabel: '全局', restored: false, message: expect.any(String) }]);
+    expect(move.recovery?.states).toEqual([
+      { scopeKey: demo.ws, scopeLabel: 'Demo', active: false },
+      { scopeKey: 'global', scopeLabel: '全局', active: false },
+    ]);
+    expect(move.recovery?.retryToken).toBeTruthy();
+    expect(relation(move.snapshot, skill.id, 'dsh', 'global')).toBeUndefined();
+    expect(relation(move.snapshot, skill.id, 'dsh', demo.ws)).toBeUndefined();
+    expect(move.snapshot.effective[skill.id]!['dsh']!.global.visible).toBe(false);
+    expect(move.snapshot.effective[skill.id]!['dsh']![demo.ws].visible).toBe(false);
+
+    const retryStillBlocked = await box.service.retryActivationRecovery({
+      retryToken: move.recovery!.retryToken!,
+    });
+    expect(retryStillBlocked.verified).toBe(false);
+    expect(retryStillBlocked.outcome).toBe('broken');
+    expect(retryStillBlocked.message).toContain('仍未恢复');
+    expect(retryStillBlocked.recovery?.allRestored).toBe(false);
+    expect(retryStillBlocked.recovery?.retryToken).toBeTruthy();
+    expect(retryStillBlocked.recovery?.retryToken).not.toBe(move.recovery!.retryToken);
+
+    await fs.rm(globalBlocker, { recursive: true, force: true });
+    const retried = await box.service.retryActivationRecovery({
+      retryToken: retryStillBlocked.recovery!.retryToken!,
+    });
+    expect(retried.verified).toBe(true);
+    expect(retried.outcome).toBe('active');
+    expect(retried.message).toContain('已恢复原范围');
+    expect(relation(retried.snapshot, skill.id, 'dsh', 'global')?.status).toBe('active');
+    expect(retried.snapshot.effective[skill.id]!['dsh']!.global).toMatchObject({
+      visible: true,
+      status: 'available',
+    });
+    expect(retried.snapshot.effective[skill.id]!['dsh']![demo.ws]).toMatchObject({
+      visible: true,
+      status: 'available',
+      via: 'global',
+    });
+    expect(relation(retried.snapshot, skill.id, 'dsh', demo.ws)).toBeUndefined();
+    expect(await pathExists(globalBlocker)).toBe(true);
+  });
+
+  it('adopts an in-place skill while moving the target Agent, retaining other readers and restoring both on undo', async () => {
+    const film = await addNamedWorkspace('project-adopt-move', 'Film');
+    const originalHome = await writeSkill(path.join(film.path, '.claude', 'skills'), 'proj-adopt-move');
+    const scanned = await box.service.scan();
+    const skill = scanned.skills.find((item) => item.name === 'proj-adopt-move')!;
+    const filmEnable = await box.service.setActivation({
+      skillId: skill.id,
+      agentId: 'codex',
+      scopeKey: film.ws,
+      enabled: true,
+    });
+    expect(filmEnable.verified).toBe(true);
+    const filmCodexLink = path.join(film.path, '.codex', 'skills', 'proj-adopt-move');
+    expect(await fs.realpath(filmCodexLink)).toBe(await fs.realpath(originalHome));
+
+    const result = await box.service.adoptSkill({
+      skillId: skill.id,
+      enable: { agentId: 'codex', scopeKey: 'global', replaceConflicts: true },
+    });
+    expect(result.verified).toBe(true);
+    expect(result.enable?.movedFromScopes.map((item) => item.scopeKey)).toEqual([film.ws]);
+    expect(result.enable?.retainedAgents.map((item) => item.agentId)).toEqual(['claude-code']);
+    expect(result.message).toContain('Codex');
+    expect(result.message).toContain('Claude Code');
+    expect(relation(result.snapshot, skill.id, 'codex', 'global')?.status).toBe('active');
+    expect(relation(result.snapshot, skill.id, 'codex', film.ws)).toBeUndefined();
+    expect(relation(result.snapshot, skill.id, 'claude-code', film.ws)?.status).toBe('active');
+    const managedHome = await fs.realpath(
+      path.join(box.data, 'library', 'workspaces', film.ws, 'proj-adopt-move'),
+    );
+    expect(await fs.realpath(path.join(box.home, '.codex', 'skills', 'proj-adopt-move'))).toBe(managedHome);
+    expect(await fs.realpath(originalHome)).toBe(managedHome);
+    expect(await pathExists(filmCodexLink)).toBe(false);
+
+    const undone = await box.service.undo({ undoToken: result.undoToken! });
+    expect(undone.verified).toBe(true);
+    expect(undone.snapshot.skills.find((item) => item.id === skill.id)?.placement).toBe('in-place');
+    expect((await fs.lstat(originalHome)).isDirectory()).toBe(true);
+    expect(await pathExists(managedHome)).toBe(false);
+    expect(await pathExists(path.join(box.home, '.codex', 'skills', 'proj-adopt-move'))).toBe(false);
+    expect(await fs.realpath(filmCodexLink)).toBe(await fs.realpath(originalHome));
+    expect(relation(undone.snapshot, skill.id, 'codex', 'global')).toBeUndefined();
+    expect(relation(undone.snapshot, skill.id, 'codex', film.ws)?.status).toBe('active');
+    expect(undone.snapshot.effective[skill.id]!['claude-code']![film.ws]).toMatchObject({
+      visible: true,
+      via: 'native',
+    });
+  });
+
+  it('restores a disabled old-scope relation when adopting and moving the target Agent fails', async () => {
+    const film = await addNamedWorkspace('project-adopt-rollback', 'Film');
+    const originalHome = await writeSkill(path.join(film.path, '.claude', 'skills'), 'proj-adopt-rollback');
+    const scanned = await box.service.scan();
+    const skill = scanned.skills.find((item) => item.name === 'proj-adopt-rollback')!;
+    const filmEnable = await box.service.setActivation({
+      skillId: skill.id,
+      agentId: 'codex',
+      scopeKey: film.ws,
+      enabled: true,
+    });
+    expect(filmEnable.verified).toBe(true);
+    const filmCodexLink = path.join(film.path, '.codex', 'skills', 'proj-adopt-rollback');
+    await ensureDir(path.join(box.home, '.codex', 'skills'));
+    const globalBlocker = path.join(box.home, '.codex', 'skills', 'proj-adopt-rollback');
+    await ensureDir(globalBlocker);
+
+    const result = await box.service.adoptSkill({
+      skillId: skill.id,
+      enable: { agentId: 'codex', scopeKey: 'global', replaceConflicts: true },
+    });
+    expect(result.verified).toBe(false);
+    expect(result.outcome).toBe('blocked');
+    expect(result.undoToken).toBeUndefined();
+    expect(result.message).toContain('没有迁移');
+    expect((await fs.lstat(originalHome)).isDirectory()).toBe(true);
+    expect(await pathExists(path.join(box.data, 'library', 'workspaces', film.ws, 'proj-adopt-rollback'))).toBe(false);
+    const blockerStat = await fs.lstat(globalBlocker);
+    expect(blockerStat.isDirectory()).toBe(true);
+    expect(blockerStat.isSymbolicLink()).toBe(false);
+    expect(await fs.realpath(filmCodexLink)).toBe(await fs.realpath(originalHome));
+    expect(relation(result.snapshot, skill.id, 'codex', film.ws)?.status).toBe('active');
+    expect(relation(result.snapshot, skill.id, 'codex', 'global')).toBeUndefined();
+    expect(result.snapshot.effective[skill.id]!['codex']![film.ws]).toMatchObject({
+      visible: true,
+      via: 'workspace',
+    });
+    expect(result.snapshot.effective[skill.id]!['claude-code']![film.ws]).toMatchObject({
+      visible: true,
+      via: 'native',
+    });
+  });
 });
