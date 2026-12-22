@@ -22,7 +22,7 @@ import type {
   Snapshot,
   ThemeSetting,
 } from '@shared/contracts';
-import { api, errorMessage, hasBridge } from './lib/api';
+import { api, errorMessage, hasBridge, isApiError } from './lib/api';
 import { cn } from './lib/cn';
 import {
   activationKey,
@@ -558,7 +558,7 @@ export default function App() {
       const current = snapshotRef.current;
       const impact = current
         ? adoptEnableImpact(current, dialog.skill, dialog.agent.id)
-        : { movedCopy: undefined, targetReadsMovedCopy: false, otherReaders: [] };
+        : { movedCopy: undefined, targetReadsMovedCopy: false, otherReaders: [], unaffectedReaders: [] };
       if (impact.otherReaders.length > 0 && !keepOtherReaders && !dropConfirm) {
         setDropConfirm(true);
         return;
@@ -639,6 +639,11 @@ export default function App() {
       setRecoveryError(result.message);
     } catch (error) {
       setRecoveryError(errorMessage(error));
+      if (isApiError(error) && error.code === 'UNDO_EXPIRED') {
+        setRecoveryNotice((current) =>
+          current ? { ...current, retryToken: undefined } : current,
+        );
+      }
     } finally {
       setRecoveryBusy(false);
     }
@@ -914,6 +919,8 @@ export default function App() {
       const ownerLabel = scopeLabel(snapshot, flowDialog.skill.ownerScope);
       const impact = adoptEnableImpact(snapshot, flowDialog.skill, flowDialog.agent.id);
       const otherNames = impact.otherReaders.map((agent) => agent.name).join('、');
+      const unaffectedNames = impact.unaffectedReaders.map((agent) => agent.name).join('、');
+      const allOtherNames = [otherNames, unaffectedNames].filter(Boolean).join('、');
       const conflictsText =
         flowDialog.conflicts.length > 0
           ? `同时会停用${flowDialog.conflicts
@@ -956,18 +963,26 @@ export default function App() {
                   ? '；它当前也直接读取该目录，启用后只在新范围生效，不在原范围保留链接。'
                   : '。'}
               </li>
-              {impact.otherReaders.length > 0 ? (
+              {allOtherNames ? (
                 <>
                   <li>
                     <strong>其他读取者</strong>
-                    {otherNames} 当前也直接读取将迁移的目录。
+                    {allOtherNames} 当前也直接读取将迁移的目录。
                   </li>
-                  <li>
-                    <strong>{keepChecked ? '保留' : '已取消保留'}</strong>
-                    {keepChecked
-                      ? `会为 ${otherNames} 在各自根目录建立指向受管本体的链接，他们仍可在「${ownerLabel}」使用。`
-                      : `不会建立链接，迁移后 ${otherNames} 将在「${ownerLabel}」失去可见。`}
-                  </li>
+                  {impact.otherReaders.length > 0 ? (
+                    <li>
+                      <strong>{keepChecked ? '保留' : '已取消保留'}</strong>
+                      {keepChecked
+                        ? `会为 ${otherNames} 在各自根目录建立指向受管本体的链接，他们仍可在「${ownerLabel}」使用。`
+                        : `不会建立链接，迁移后 ${otherNames} 将在「${ownerLabel}」失去可见。`}
+                    </li>
+                  ) : null}
+                  {impact.unaffectedReaders.length > 0 ? (
+                    <li>
+                      <strong>不受影响</strong>
+                      {unaffectedNames} 已有其他副本或生效链接，迁移后仍然可见，不需要额外保留。
+                    </li>
+                  ) : null}
                 </>
               ) : (
                 <li>
@@ -1163,6 +1178,7 @@ export default function App() {
                       className="btn btn--primary"
                       disabled={recoveryBusy || !recoveryNotice.retryToken}
                       aria-busy={recoveryBusy || undefined}
+                      title={recoveryNotice.retryToken ? undefined : '重试已过期，请重新检查当前状态'}
                       onClick={() => void retryRecovery()}
                     >
                       {recoveryBusy ? '重试中…' : '重试恢复原范围'}

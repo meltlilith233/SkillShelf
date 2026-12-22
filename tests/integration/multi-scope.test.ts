@@ -591,6 +591,11 @@ describe('multi-scope activation', () => {
       visible: true,
       status: 'available',
     });
+    expect(
+      move.snapshot.issues.some(
+        (item) => item.status === 'open' && item.kind === 'activation-blocked' && item.skillId === skill.id,
+      ),
+    ).toBe(false);
     expect(await fs.readFile(path.join(blocker, 'notes.txt'), 'utf8')).toBe('keep\n');
     expect(await pathExists(path.join(box.home, '.claude', 'skills', 'move-blocked'))).toBe(true);
   });
@@ -670,6 +675,11 @@ describe('multi-scope activation', () => {
       via: 'global',
     });
     expect(relation(retried.snapshot, skill.id, 'dsh', demo.ws)).toBeUndefined();
+    expect(
+      retried.snapshot.issues.some(
+        (item) => item.status === 'open' && item.kind === 'activation-blocked' && item.skillId === skill.id,
+      ),
+    ).toBe(false);
     expect(await pathExists(globalBlocker)).toBe(true);
   });
 
@@ -763,5 +773,42 @@ describe('multi-scope activation', () => {
       visible: true,
       via: 'native',
     });
+  });
+
+  it('keeps target and retained links when undo is refused because the original location became occupied', async () => {
+    await writeSkill(box.skillsDir, 'shared-undo-refused');
+    const demo = await addNamedWorkspace('project-undo-refused', 'Demo');
+    const scanned = await box.service.scan();
+    const skill = scanned.skills.find((item) => item.name === 'shared-undo-refused')!;
+    const originalHome = skill.homePath;
+    const result = await box.service.adoptSkill({
+      skillId: skill.id,
+      enable: { agentId: 'claude-code', scopeKey: demo.ws },
+    });
+    expect(result.verified).toBe(true);
+    const managedHome = await fs.realpath(
+      path.join(box.data, 'library', 'local', 'shared-undo-refused'),
+    );
+    await ensureDir(originalHome);
+    await fs.writeFile(path.join(originalHome, 'occupant.txt'), 'stay\n', 'utf8');
+
+    await expect(box.service.undo({ undoToken: result.undoToken! })).rejects.toMatchObject({
+      code: 'CONFLICT',
+    });
+    expect(await pathExists(managedHome)).toBe(true);
+    expect(await fs.readFile(path.join(originalHome, 'occupant.txt'), 'utf8')).toBe('stay\n');
+    expect(await fs.realpath(path.join(demo.path, '.claude', 'skills', 'shared-undo-refused'))).toBe(
+      managedHome,
+    );
+    expect(await fs.realpath(path.join(box.home, '.dsh', 'skills', 'shared-undo-refused'))).toBe(
+      managedHome,
+    );
+    expect(await fs.realpath(path.join(box.home, '.codex', 'skills', 'shared-undo-refused'))).toBe(
+      managedHome,
+    );
+    const snapshot = await box.service.scan();
+    expect(relation(snapshot, skill.id, 'claude-code', demo.ws)?.status).toBe('active');
+    expect(relation(snapshot, skill.id, 'dsh', 'global')?.status).toBe('active');
+    expect(relation(snapshot, skill.id, 'codex', 'global')?.status).toBe('active');
   });
 });

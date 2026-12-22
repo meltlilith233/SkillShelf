@@ -266,7 +266,6 @@ interface RecoveryEntry {
   agentId: string;
   oldScopeKeys: string[];
   targetScopeKey: string;
-  createdAt: string;
 }
 
 interface AdoptedCopyInfo {
@@ -3054,7 +3053,7 @@ export class SkillshelfService {
       const agent = findAdapter(this.adapters, entry.agentId);
       if (!agent) throw new AppError('NOT_FOUND', '找不到目标 Agent，请重新检查当前状态。');
       const restoreErrors = await this.restoreRelationsDetailed(skill, agent, entry.oldScopeKeys);
-      const snapshot = await this.reconcileInternal();
+      let snapshot = await this.reconcileInternal();
       const recovery = this.buildRecoveryView({
         snapshot,
         skill,
@@ -3062,10 +3061,14 @@ export class SkillshelfService {
         targetScopeKey: entry.targetScopeKey,
         oldScopeKeys: entry.oldScopeKeys,
         restoreErrors,
-        ...(this.recoveryEntries.has(input.retryToken) ? { retryToken: input.retryToken } : {}),
       });
       if (recovery.allRestored) {
         this.recoveryEntries.delete(input.retryToken);
+        const nowIso = isoNow(this.now);
+        for (const scope of [entry.targetScopeKey, ...entry.oldScopeKeys]) {
+          this.resolveIssueByKey(activationIssueKey(skill.id, agent.id, scope), nowIso);
+        }
+        snapshot = await this.reconcileInternal();
         const oldLabels = entry.oldScopeKeys.map((scope) => `「${this.scopeLabel(scope)}」`).join('、');
         return {
           verified: true,
@@ -3077,7 +3080,7 @@ export class SkillshelfService {
       // Keep the token so the user can retry again; record the refreshed failure details.
       const retryToken = randomId('recover', 8);
       this.recoveryEntries.delete(input.retryToken);
-      this.recoveryEntries.set(retryToken, { ...entry, createdAt: isoNow(this.now) });
+      this.recoveryEntries.set(retryToken, { ...entry });
       while (this.recoveryEntries.size > MAX_UNDO_ENTRIES) {
         const oldestKey = this.recoveryEntries.keys().next().value as string | undefined;
         if (!oldestKey) break;
@@ -3232,7 +3235,6 @@ export class SkillshelfService {
             agentId: agent.id,
             oldScopeKeys: recoveryContext.oldScopeKeys,
             targetScopeKey: scopeKey,
-            createdAt: nowIso,
           });
           while (this.recoveryEntries.size > MAX_UNDO_ENTRIES) {
             const oldestKey = this.recoveryEntries.keys().next().value as string | undefined;
@@ -3246,11 +3248,15 @@ export class SkillshelfService {
           .map((state) => `${state.scopeLabel}：${state.active ? '已生效' : '未生效'}`)
           .join('；');
         if (recovery.allRestored) {
+          for (const scope of [scopeKey, ...recoveryContext.oldScopeKeys]) {
+            this.resolveIssueByKey(activationIssueKey(skill.id, agent.id, scope), nowIso);
+          }
+          const finalSnapshot = await this.reconcileInternal();
           return {
             verified: false,
             outcome: 'blocked',
             message: `未能启用「${skill.name}」：${recoveryContext.targetFailure}。没有迁移：${oldLabels}仍然可用（已重新核对）。`,
-            snapshot,
+            snapshot: finalSnapshot,
             recovery,
           };
         }
@@ -3880,16 +3886,15 @@ export class SkillshelfService {
           `纳入管理并启用「${skill.name}」未完成，恢复原状也遇到问题：${failureMessage}；${rollbackIssues.join('；')}。请到「全部」视图确认当前目录与链接。`,
         );
       }
-      const restored = snapshot.skills.find((item) => item.id === skill.id);
       return {
         verified: false,
         outcome: failedBlocked ? 'blocked' : 'broken',
         message: `未能纳入管理并启用「${skill.name}」：${failureMessage}。没有迁移，原状态已恢复。`,
         snapshot,
-        originPath: restored?.homePath ?? adopted.originPath,
-        originDisplayPath: restored?.homeDisplayPath ?? adopted.originDisplayPath,
-        managedHomePath: restored?.homePath ?? adopted.managedHomePath,
-        managedHomeDisplayPath: restored?.homeDisplayPath ?? adopted.managedHomeDisplayPath,
+        originPath: adopted.originPath,
+        originDisplayPath: adopted.originDisplayPath,
+        managedHomePath: adopted.managedHomePath,
+        managedHomeDisplayPath: adopted.managedHomeDisplayPath,
         adoptedCopies: [],
         movedProjections: [],
         stoppedAgents: [],
@@ -3898,10 +3903,7 @@ export class SkillshelfService {
           agentName: targetAgent.name,
           scopeKey: targetScope,
           scopeLabel: this.scopeLabel(targetScope),
-          movedFromScopes: conflicts.map((record) => ({
-            scopeKey: record.scopeKey,
-            scopeLabel: this.scopeLabel(record.scopeKey),
-          })),
+          movedFromScopes: [],
           retainedAgents: [],
           lostAgents: [],
         },
@@ -4391,6 +4393,75 @@ export class SkillshelfService {
       }
     }
 
+    const restoreCleanupAfterFailure = async (): Promise<string[]> => {
+      const issues: string[] = [];
+      if (!entry.enable || !currentSkill) return issues;
+      for (const item of cleanupDone) {
+        const agent = findAdapter(this.adapters, item.agentId);
+        if (!agent || !item.scopeKey) continue;
+        try {
+          const restored = await this.enableRelation(currentSkill, agent, item.scopeKey);
+          if (restored.blockedMessage) {
+            issues.push(`${agent.name} · ${this.scopeLabel(item.scopeKey)}：${restored.blockedMessage}`);
+          }
+        } catch (restoreError) {
+          issues.push(`${agent.name} · ${this.scopeLabel(item.scopeKey)}：${errorMessage(restoreError)}`);
+        }
+      }
+      return issues;
+    };
+
+    const combinedUndoFailure = async (
+      reason: string,
+      problems: string[],
+      reconcile: boolean,
+    ): Promise<ActivationResult> => {
+      const restoreProblems = await restoreCleanupAfterFailure();
+      const allProblems = [...cleanupIssues, ...problems, ...restoreProblems];
+      let snapshot = snapshotBefore;
+      if (reconcile) {
+        try {
+          snapshot = await this.reconcileInternal();
+        } catch {
+          snapshot = snapshotBefore;
+        }
+      }
+      const enable = entry.enable!;
+      let stateText = '请到「全部」视图确认当前目录与链接';
+      if (reconcile) {
+        const parts = [
+          `「${this.scopeLabel(enable.scopeKey)}」：${
+            this.isScopeActuallyActive(snapshot, entry.skillId, enable.agentId, enable.scopeKey)
+              ? '已生效'
+              : '未生效'
+          }`,
+          ...enable.oldScopeKeys.map(
+            (scope) =>
+              `「${this.scopeLabel(scope)}」：${
+                this.isScopeActuallyActive(snapshot, entry.skillId, enable.agentId, scope)
+                  ? '已生效'
+                  : '未生效'
+              }`,
+          ),
+          ...enable.affectedReaderIds.map(
+            (agentId) =>
+              `${this.agentName(agentId)}：${
+                this.isScopeActuallyActive(snapshot, entry.skillId, agentId, currentSkill?.ownerScope ?? '')
+                  ? '可见'
+                  : '不可见'
+              }`,
+          ),
+        ];
+        stateText = parts.join('；');
+      }
+      return {
+        verified: false,
+        outcome: 'broken',
+        message: `撤销未完成：${reason}${allProblems.length > 0 ? `；${allProblems.join('；')}` : ''}。当前状态：${stateText}。`,
+        snapshot,
+      };
+    };
+
     interface UndoPlan {
       managedReal: string;
       original: string;
@@ -4416,22 +4487,11 @@ export class SkillshelfService {
         plans.push({ managedReal, original: item.originalHomePath, projections: [] });
       }
     } catch (precheckError) {
-      if (currentSkill) {
-        for (const item of cleanupDone) {
-          const agent = findAdapter(this.adapters, item.agentId);
-          if (!agent || !item.scopeKey) continue;
-          try {
-            const restored = await this.enableRelation(currentSkill, agent, item.scopeKey);
-            if (restored.blockedMessage) cleanupIssues.push(`${agent.name}：${restored.blockedMessage}`);
-          } catch (restoreError) {
-            cleanupIssues.push(`${agent.name}：${errorMessage(restoreError)}`);
-          }
-        }
-      }
-      if (cleanupIssues.length > 0) {
+      const restoreProblems = await restoreCleanupAfterFailure();
+      if (cleanupIssues.length > 0 || restoreProblems.length > 0) {
         throw new AppError(
           'FS_ERROR',
-          `${errorMessage(precheckError)}；撤回前未能恢复部分启用（${cleanupIssues.join('；')}）。`,
+          `${errorMessage(precheckError)}；撤回前未能恢复部分启用（${[...cleanupIssues, ...restoreProblems].join('；')}）。`,
         );
       }
       throw precheckError;
@@ -4450,6 +4510,13 @@ export class SkillshelfService {
       const rollbackFailures = await this.rollbackRelocations(
         moved.map((plan) => ({ sourceDir: plan.original, targetDir: plan.managedReal })),
       );
+      if (entry.enable) {
+        return await combinedUndoFailure(
+          errorMessage(error),
+          rollbackFailures.length > 0 ? [`部分目录未能恢复到原状：${rollbackFailures.join('；')}`] : [],
+          rollbackFailures.length === 0,
+        );
+      }
       if (rollbackFailures.length > 0) {
         throw new AppError(
           'FS_ERROR',
@@ -4491,6 +4558,15 @@ export class SkillshelfService {
         } catch (rollbackError) {
           restoreFailures.push(`${this.display(item.path)}（${errorMessage(rollbackError)}）`);
         }
+      }
+      if (entry.enable) {
+        return await combinedUndoFailure(
+          errorMessage(error),
+          restoreFailures.length > 0
+            ? [`部分目录或链接未能恢复：${restoreFailures.join('；')}`]
+            : [],
+          restoreFailures.length === 0,
+        );
       }
       if (restoreFailures.length > 0) {
         throw new AppError(

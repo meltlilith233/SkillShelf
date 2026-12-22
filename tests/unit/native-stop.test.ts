@@ -145,12 +145,14 @@ describe('adopt-enable impact', () => {
     expect(impact.movedCopy?.path).toBe(SHARED);
     expect(impact.targetReadsMovedCopy).toBe(false);
     expect(impact.otherReaders.map((agent) => agent.id)).toEqual(['dsh', 'codex']);
+    expect(impact.unaffectedReaders).toEqual([]);
   });
 
   it('does not count a reader kept visible by an existing effective link', () => {
     const snap = snapshot([relationForAgent('codex', 'active')]);
     const impact = adoptEnableImpact(snap, snap.skills[0]!, 'claude-code');
     expect(impact.otherReaders.map((agent) => agent.id)).toEqual(['dsh']);
+    expect(impact.unaffectedReaders.map((agent) => agent.id)).toEqual(['codex']);
   });
 
   it('marks the target as a direct reader when it also reads the moved copy', () => {
@@ -158,5 +160,6 @@ describe('adopt-enable impact', () => {
     const impact = adoptEnableImpact(snap, snap.skills[0]!, 'dsh');
     expect(impact.targetReadsMovedCopy).toBe(true);
     expect(impact.otherReaders.map((agent) => agent.id)).toEqual(['codex']);
+    expect(impact.unaffectedReaders).toEqual([]);
   });
 });

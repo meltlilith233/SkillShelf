@@ -239,25 +239,40 @@ export interface AdoptEnableImpact {
   targetReadsMovedCopy: boolean;
   /** Other Agents losing their native visibility unless a link keeps them visible. */
   otherReaders: AgentView[];
+  /** Other Agents reading the moved copy that stay visible through another copy or an existing link. */
+  unaffectedReaders: AgentView[];
 }
 
 /**
  * What adopting the primary in-place copy to enable one Agent in another scope
  * does to the other Agents that directly read that copy in the owner scope.
  * Matches the backend rule: another copy or an existing effective link keeps an
- * Agent visible, so it is not counted as affected.
+ * Agent visible, so it is not counted as affected but still listed as a reader.
  */
 export function adoptEnableImpact(
   snapshot: Snapshot,
   skill: SkillView,
   targetAgentId: string,
 ): AdoptEnableImpact {
-  const movedCopy =
+  const movedCopy: SkillCopyView =
     skill.copies[0] ??
-    ({ path: skill.homePath, displayPath: skill.homeDisplayPath, managed: skill.placement === 'managed' } as SkillCopyView);
+    ({
+      path: skill.homePath,
+      displayPath: skill.homeDisplayPath,
+      managed: skill.placement === 'managed',
+    } satisfies SkillCopyView);
   const normalize = (value: string): string => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
   const movedPaths = new Set([normalize(movedCopy.path)]);
   if (movedCopy.originPath) movedPaths.add(normalize(movedCopy.originPath));
+  const hasNativeMovedPresence = (agentId: string): boolean => {
+    const cell = getEffective(snapshot, skill.id, agentId, skill.ownerScope);
+    if (!cell) return false;
+    const paths = [...nativeCopyPaths(cell)];
+    if (cell.winner?.kind === 'native' && cell.winner.matchedCopyPath) {
+      paths.push(normalize(cell.winner.matchedCopyPath));
+    }
+    return paths.some((item) => movedPaths.has(item));
+  };
   const readsOnlyMovedCopy = (agentId: string): boolean => {
     const cell = getEffective(snapshot, skill.id, agentId, skill.ownerScope);
     if (!cell?.visible || cell.via !== 'native') return false;
@@ -273,10 +288,15 @@ export function adoptEnableImpact(
     return !hasExistingLink;
   };
   const targetReadsMovedCopy = readsOnlyMovedCopy(targetAgentId);
-  const otherReaders = snapshot.agents.filter(
-    (agent) => agent.id !== targetAgentId && readsOnlyMovedCopy(agent.id),
-  );
-  return { movedCopy, targetReadsMovedCopy, otherReaders };
+  const otherReaders: AgentView[] = [];
+  const unaffectedReaders: AgentView[] = [];
+  for (const agent of snapshot.agents) {
+    if (agent.id === targetAgentId) continue;
+    if (!hasNativeMovedPresence(agent.id)) continue;
+    if (readsOnlyMovedCopy(agent.id)) otherReaders.push(agent);
+    else unaffectedReaders.push(agent);
+  }
+  return { movedCopy, targetReadsMovedCopy, otherReaders, unaffectedReaders };
 }
 
 /** Agent names that directly read the given copy directory in the skill's owner scope. */
