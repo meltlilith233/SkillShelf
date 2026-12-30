@@ -2,7 +2,6 @@ import { useId, useState, type FormEvent, type ReactNode } from 'react';
 import * as Switch from '@radix-ui/react-switch';
 import {
   BookCopy,
-  Check,
   ChevronDown,
   CircleAlert,
   FolderOpen,
@@ -27,7 +26,6 @@ import { api, errorMessage } from '../lib/api';
 import { cn } from '../lib/cn';
 import { formatRefreshInterval } from '../lib/format';
 import {
-  DIAGNOSTIC_LABELS,
   MATERIALIZATION_LABELS,
   THEME_LABELS,
   VERIFICATION_HINTS,
@@ -269,7 +267,6 @@ export function Settings() {
   )
     .filter((value) => Number.isFinite(value) && (value === 0 || value >= 5))
     .sort((a, b) => a - b);
-  const diagnostics = snapshot.diagnostics.slice(0, 6);
 
   const saveSetting = async (key: string, patch: UpdateSettingsRequest, message?: string): Promise<void> => {
     setSavingKey(key);
@@ -714,38 +711,6 @@ export function Settings() {
               添加工作区
             </button>
           </div>
-        </Section>
-
-        <Section
-          id="settings-diagnostics"
-          title="扫描诊断"
-          intro={<p>本地扫描时遇到的情况，仅作提示，不会修改任何文件。</p>}
-        >
-          {diagnostics.length === 0 ? (
-            <p className="settings-empty settings-empty--calm">
-              <Check size={14} strokeWidth={2.2} aria-hidden="true" />
-              扫描没有发现需要留意的问题。
-            </p>
-          ) : (
-            <>
-              <ul className="diag-list">
-                {diagnostics.map((diag) => (
-                  <li key={`${diag.code}:${diag.path}`}>
-                    <span className="diag-code">{DIAGNOSTIC_LABELS[diag.code] ?? diag.code}</span>
-                    <div className="diag-body">
-                      <p>{diag.message}</p>
-                      <code title={diag.path}>{diag.displayPath}</code>
-                    </div>
-                  </li>
-                ))}
-              </ul>
-              {snapshot.diagnostics.length > diagnostics.length ? (
-                <p className="setting-hint">
-                  还有 {snapshot.diagnostics.length - diagnostics.length} 条诊断未显示；本次仅列出前 {diagnostics.length} 条。
-                </p>
-              ) : null}
-            </>
-          )}
         </Section>
 
         <Section

@@ -10,8 +10,6 @@ import type {
 } from '../../src/shared/contracts';
 import {
   ALL_SCOPE,
-  globallyEnabledSkills,
-  inheritedGlobalSkillsForScope,
   shelfSkillsForScope,
   skillsForView,
   summarizeSkillEverywhere,
@@ -174,27 +172,6 @@ describe('scope shelves', () => {
 
     expect(skillsForView(snapshot, ALL_SCOPE).map((item) => item.id)).toEqual(['shared', 'review']);
     expect(skillsForView(snapshot, 'film').map((item) => item.id)).toEqual(['shared']);
-  });
-
-  it('counts only active or partial global activations as inherited and hides skills already on the workspace shelf', () => {
-    const shared = skill('shared', 'global');
-    const review = skill('review', 'film');
-    const blocked = skill('blocked', 'film');
-    const snapshot = snapshotWith(
-      [shared, review, blocked],
-      [
-        activation('shared', 'claude', 'global'),
-        activation('review', 'codex', 'global'),
-        activation('blocked', 'codex', 'global', 'blocked'),
-        activation('shared', 'codex', 'film'),
-      ],
-    );
-
-    expect(globallyEnabledSkills(snapshot).map((item) => item.id)).toEqual(['shared', 'review']);
-    expect(shelfSkillsForScope(snapshot, 'film').map((item) => item.id)).toEqual(['shared']);
-    expect(inheritedGlobalSkillsForScope(snapshot, 'film').map((item) => item.id)).toEqual(['review']);
-    expect(inheritedGlobalSkillsForScope(snapshot, 'design').map((item) => item.id)).toEqual(['shared', 'review']);
-    expect(inheritedGlobalSkillsForScope(snapshot, 'global')).toEqual([]);
   });
 });
 

@@ -131,7 +131,7 @@ test('keeps workspace skills on their shelf, enables other scopes through confir
   // A workspace shows global inheritance as a notice and borrows another scope's skill via the all-skills picker.
   await selectScope(page, '阿尔法计划');
   await waitForInventory(page, 1);
-  await expect(page.locator('.workspace-inherit-note')).toContainText('另有 1 个全局启用的技能对所有工作区生效');
+  await expect(page.locator('.workspace-inherit-note')).toHaveCount(0);
   await expect(skillRow(page, 'release-checklist')).toHaveCount(0);
   await page.locator('.page-head__actions').getByRole('button', { name: '查看全部技能' }).click();
   const picker = page.getByRole('dialog', { name: '从全部技能启用' });
@@ -177,11 +177,11 @@ test('keeps workspace skills on their shelf, enables other scopes through confir
   await expect(quietRow).toBeVisible();
   await expect(quietRow).toContainText('受管');
   await expect(page.locator('.tree-group').filter({ hasText: '本地' })).toBeVisible();
-  await expect(page.locator('.workspace-inherit-note')).toContainText('另有 1 个全局启用的技能对所有工作区生效');
+  await expect(page.locator('.workspace-inherit-note')).toHaveCount(0);
   expect((await readSnapshot(page)).skills.find((item) => item.name === 'quiet-notes')?.ownerScope).toBe('global');
 
-  // The inheritance notice jumps back to the global scope, which lists its globally enabled skill.
-  await page.locator('.workspace-inherit-note').getByRole('button', { name: '查看全局' }).click();
+  // Switching back to the global scope lists the globally enabled skill.
+  await selectScope(page, '全局');
   await expect(page.locator('.scope-switch__item[aria-pressed="true"]')).toContainText('全局');
   await expect(page.locator('.display-title')).toHaveText('技能库');
   await waitForInventory(page, 2);

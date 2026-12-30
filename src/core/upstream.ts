@@ -84,7 +84,7 @@ function isUnderDir(repoPath: string, dir: string): boolean {
  * itself a skill, nested SKILL.md files inside its resources are not treated
  * as separate skills.
  */
-export function selectSkillDirectories(tree: GitTreeEntry[], subPath: string | null): string[] {
+export function selectSkillDirectories(tree: GitTreeEntry[]): string[] {
   const dirs = new Set<string>();
   for (const entry of tree) {
     if (entry.type !== 'blob') continue;
@@ -93,14 +93,7 @@ export function selectSkillDirectories(tree: GitTreeEntry[], subPath: string | n
     const dir = entry.path === 'SKILL.md' ? '' : entry.path.slice(0, -'/SKILL.md'.length);
     dirs.add(dir);
   }
-  let all = [...dirs];
-  if (subPath !== null) {
-    if (all.includes(subPath)) {
-      all = [subPath];
-    } else {
-      all = all.filter((dir) => dir.startsWith(`${subPath}/`));
-    }
-  }
+  const all = [...dirs];
   all.sort((a, b) => {
     const depthDiff = a === '' ? -1 : b === '' ? 1 : a.split('/').length - b.split('/').length;
     return depthDiff !== 0 ? depthDiff : a.localeCompare(b);
@@ -217,9 +210,8 @@ export async function scanUpstreamSkills(
   git: GitClient,
   mirrorDir: string,
   tree: GitTreeEntry[],
-  subPath: string | null,
 ): Promise<UpstreamScan> {
-  const dirs = selectSkillDirectories(tree, subPath);
+  const dirs = selectSkillDirectories(tree);
   const warnings: string[] = [];
   const skills: UpstreamSkill[] = [];
   const seenNames = new Set<string>();

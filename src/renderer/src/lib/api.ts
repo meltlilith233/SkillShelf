@@ -13,8 +13,6 @@ import type {
   BatchRemoveSkillsRequest,
   BatchRemoveSkillsResult,
   Bootstrap,
-  ConvertNativeSkillRequest,
-  ConvertNativeSkillResult,
   DeleteTrashEntryRequest,
   ErrorCode,
   InstallSourceRequest,
@@ -31,7 +29,6 @@ import type {
   RemoveSourceRequest,
   RemoveWorkspaceRequest,
   RemoveWorkspaceResult,
-  RetryActivationRecoveryRequest,
   ResolveIssueRequest,
   RestoreTrashEntryRequest,
   SkillshelfApi,
@@ -162,8 +159,6 @@ export const api = {
     call((b) => b.installSourceSkills(input)),
 
   setActivation: (input: ActivationRequest): Promise<ActivationResult> => call((b) => b.setActivation(input)),
-  convertNativeSkill: (input: ConvertNativeSkillRequest): Promise<ConvertNativeSkillResult> =>
-    call((b) => b.convertNativeSkill(input)),
   adoptSkill: (input: AdoptSkillRequest): Promise<AdoptSkillResult> => call((b) => b.adoptSkill(input)),
   batchSetActivation: (input: BatchActivationRequest): Promise<BatchActivationResult> =>
     call((b) => b.batchSetActivation(input)),
@@ -175,8 +170,6 @@ export const api = {
     call((b) => b.deleteTrashEntry(input)),
   emptyTrash: (): Promise<MutationResult> => call((b) => b.emptyTrash()),
   undo: (input: UndoRequest): Promise<ActivationResult> => call((b) => b.undo(input)),
-  retryActivationRecovery: (input: RetryActivationRecoveryRequest): Promise<ActivationResult> =>
-    call((b) => b.retryActivationRecovery(input)),
   resolveIssue: (input: ResolveIssueRequest): Promise<MutationResult> => call((b) => b.resolveIssue(input)),
 
   addWorkspace: (input: AddWorkspaceRequest): Promise<AddWorkspaceResult> => call((b) => b.addWorkspace(input)),

@@ -1,8 +1,4 @@
 import type {
-  DiagnosticCode,
-  IssueActionId,
-  IssueKind,
-  IssueSeverity,
   SkillStatus,
   SourceLastStatus,
   ThemeSetting,
@@ -49,45 +45,9 @@ export const ATTENTION_SKILL_STATUSES: ReadonlySet<SkillStatus> = new Set<SkillS
   'upstream-removed',
 ]);
 
-export const SEVERITY_LABELS: Record<IssueSeverity, string> = {
-  error: '错误',
-  warning: '警告',
-  info: '提示',
-};
-
-export const ISSUE_KIND_LABELS: Record<IssueKind, string> = {
-  drift: '本地改动',
-  conflict: '刷新冲突',
-  'update-failed': '更新失败',
-  'source-failed': '来源刷新失败',
-  'upstream-removed': '上游已移除',
-  'activation-broken': '投影损坏',
-  'activation-blocked': '投影被阻塞',
-  'workspace-adoption': '工作区技能迁移',
-};
-
-export const ISSUE_ACTION_FALLBACK: Record<IssueActionId, string> = {
-  'keep-local': '保留本地',
-  'adopt-upstream': '采用上游',
-  'retry-refresh': '重试刷新',
-  acknowledge: '知道了',
-  'retry-activation': '重试投影',
-  'forget-activation': '移除记录',
-  'restore-to-workspace': '还回工作区',
-  'keep-in-global': '留在全局书库',
-};
-
 export const SOURCE_STATUS_LABELS: Record<SourceLastStatus, string> = {
   ok: '正常',
   attention: '需留意',
   failed: '失败',
   never: '尚未检查',
-};
-
-export const DIAGNOSTIC_LABELS: Record<DiagnosticCode, string> = {
-  'invalid-skill': '无效的 SKILL.md',
-  'duplicate-local': '重复副本',
-  'adoption-failed': '自动纳管失败',
-  'local-dir-overlap': '发现目录重叠',
-  'config-recovered': '配置已恢复',
 };

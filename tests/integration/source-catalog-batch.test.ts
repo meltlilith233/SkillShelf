@@ -99,7 +99,6 @@ describe('complete source repository and readable naming', () => {
     expect(second.snapshot.sources).toHaveLength(1);
     expect(second.snapshot.skills.map((skill) => skill.name).sort()).toEqual(['alpha', 'beta']);
     expect(second.snapshot.sources[0]!.installedSkillNames.sort()).toEqual(['alpha', 'beta']);
-    expect(second.snapshot.sources[0]!.subPath).toBeNull();
   });
 });
 

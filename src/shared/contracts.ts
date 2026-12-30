@@ -112,16 +112,10 @@ export interface RemoteInfo {
   sourceId: string;
   label: string;
   refLabel: string;
-  subPath: string | null;
   /** Repository-relative path of this skill, e.g. `skills/engineering/implement`. */
   pathInSource: string;
   commit: string;
   commitShort: string;
-}
-
-export interface DuplicatePath {
-  path: string;
-  displayPath: string;
 }
 
 export type SkillPlacement = 'in-place' | 'managed';
@@ -157,11 +151,6 @@ export interface SkillView {
   homePath: string;
   homeDisplayPath: string;
   /**
-   * Legacy workspace-home marker kept for compatibility with older managed
-   * workspace records.
-   */
-  managedHome?: boolean;
-  /**
    * Workspace skills only: where the managed Home lives (or would live after
    * native adoption), under the app data library namespace for the workspace.
    */
@@ -175,8 +164,6 @@ export interface SkillView {
   invocation: InvocationPolicyView;
   /** Every physical directory of this skill, primary copy first. */
   copies: SkillCopyView[];
-  /** Non-skill entries with the same name (e.g. links pointing elsewhere). */
-  duplicates: DuplicatePath[];
 }
 
 /* -------------------------------------------------------------------------- */
@@ -290,62 +277,16 @@ export interface ActivationRequest {
   replaceConflicts?: boolean;
 }
 
-export interface ActivationScopeStateView {
-  scopeKey: ScopeKey;
-  scopeLabel: string;
-  /** True when the returned snapshot confirms the Agent can actually use the skill here. */
-  active: boolean;
-}
-
-export interface ActivationRestoreScopeView {
-  scopeKey: ScopeKey;
-  scopeLabel: string;
-  /** True only after a fresh reconciliation confirms the old scope is active again. */
-  restored: boolean;
-  message?: string;
-}
-
-export interface ActivationRecoveryView {
-  skillId: string;
-  skillName: string;
-  agentId: string;
-  agentName: string;
-  targetScopeKey: ScopeKey;
-  targetScopeLabel: string;
-  oldScopes: ActivationRestoreScopeView[];
-  allRestored: boolean;
-  /** Reconciled state of the target scope and every old scope. */
-  states: ActivationScopeStateView[];
-  /** Set while retrying the restore can still help. */
-  retryToken?: string;
-}
-
-export interface RetryActivationRecoveryRequest {
-  retryToken: string;
-}
-
 export interface ActivationResult {
   verified: boolean;
   outcome: ActivationOutcome;
   message: string;
   snapshot: Snapshot;
   undoToken?: string;
-  /** Present when a cross-scope move had to restore the scopes it moved away from. */
-  recovery?: ActivationRecoveryView;
 }
 
 export interface UndoRequest {
   undoToken: string;
-}
-
-/**
- * Stop native visibility of a workspace skill for one Agent by moving its Home
- * into SkillShelf's managed library, then repointing existing projections.
- */
-export interface ConvertNativeSkillRequest {
-  skillId: string;
-  agentId: string;
-  scopeKey: ScopeKey;
 }
 
 export interface ConvertedProjectionView {
@@ -355,22 +296,11 @@ export interface ConvertedProjectionView {
   displayPath: string;
 }
 
-export interface ConvertNativeSkillResult extends ActivationResult {
-  originPath: string;
-  originDisplayPath: string;
-  managedHomePath: string;
-  managedHomeDisplayPath: string;
-  movedProjections: ConvertedProjectionView[];
-}
-
 export type BatchItemOutcome = 'ok' | 'skipped' | 'failed';
 
 export interface AdoptEnableOptions {
   agentId: string;
   scopeKey: ScopeKey;
-  replaceConflicts?: boolean;
-  /** Keep other Agents that directly read the moved directory visible in the skill's owner scope. Default true. */
-  keepOtherReaders?: boolean;
 }
 
 export interface AgentScopeReferenceView {
@@ -385,9 +315,7 @@ export interface AdoptEnableResultView {
   agentName: string;
   scopeKey: ScopeKey;
   scopeLabel: string;
-  movedFromScopes: Array<{ scopeKey: ScopeKey; scopeLabel: string }>;
   retainedAgents: AgentScopeReferenceView[];
-  lostAgents: AgentScopeReferenceView[];
 }
 
 /**
@@ -395,7 +323,7 @@ export interface AdoptEnableResultView {
  * library so its visibility becomes link-controlled and it can be enabled in
  * any scope. With `agentId`, also turn that Agent off after adoption (the
  * "停用" action on a native Agent). With `enable`, adopt and enable for one
- * Agent and scope as one atomic operation, retaining other readers by default.
+ * Agent and scope as one atomic operation, keeping other readers visible.
  */
 export interface AdoptSkillRequest {
   skillId: string;
@@ -524,8 +452,6 @@ export interface SourcePreviewRequest {
   reference: string;
   /** Optional explicit ref; overrides the ref inferred from a tree URL. */
   ref?: string;
-  /** Optional explicit subdirectory; overrides the subpath inferred from a tree URL. */
-  subPath?: string;
 }
 
 export interface SourceCandidate {
@@ -555,7 +481,6 @@ export interface SourcePreview {
   repoUrl: string;
   resolvedRef: string;
   refLabel: string;
-  subPath: string | null;
   commit: string;
   commitShort: string;
   candidates: SourceCandidate[];
@@ -594,7 +519,6 @@ export interface SourceView {
   label: string;
   repoUrl: string;
   refLabel: string;
-  subPath: string | null;
   resolvedRef: string;
   lastCommit?: string;
   lastCommitShort?: string;
@@ -605,7 +529,6 @@ export interface SourceView {
   lastRefreshedAt?: string;
   lastStatus: SourceLastStatus;
   lastError?: string;
-  uninstalledUpstreamCount: number;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -621,7 +544,6 @@ export type RefreshChangeKind =
   | 'kept'
   | 'failed'
   | 'skipped'
-  | 'new-upstream'
   | 'no-change';
 
 export interface RefreshChange {
@@ -652,20 +574,11 @@ export type IssueKind =
   | 'source-failed'
   | 'upstream-removed'
   | 'activation-broken'
-  | 'activation-blocked'
-  | 'workspace-adoption';
+  | 'activation-blocked';
 
 export type IssueSeverity = 'warning' | 'error' | 'info';
 
-export type IssueActionId =
-  | 'keep-local'
-  | 'adopt-upstream'
-  | 'retry-refresh'
-  | 'acknowledge'
-  | 'retry-activation'
-  | 'forget-activation'
-  | 'restore-to-workspace'
-  | 'keep-in-global';
+export type IssueActionId = 'keep-local' | 'adopt-upstream';
 
 export interface IssueAction {
   id: IssueActionId;
@@ -699,22 +612,8 @@ export interface ResolveIssueRequest {
 }
 
 /* -------------------------------------------------------------------------- */
-/* Scan diagnostics and snapshots                                              */
+/* Snapshots                                                                   */
 /* -------------------------------------------------------------------------- */
-
-export type DiagnosticCode =
-  | 'invalid-skill'
-  | 'duplicate-local'
-  | 'adoption-failed'
-  | 'local-dir-overlap'
-  | 'config-recovered';
-
-export interface ScanDiagnostic {
-  path: string;
-  displayPath: string;
-  code: DiagnosticCode;
-  message: string;
-}
 
 export interface Snapshot {
   revision: number;
@@ -729,7 +628,6 @@ export interface Snapshot {
   localDirs: LocalDirView[];
   trash: TrashEntryView[];
   issues: Issue[];
-  diagnostics: ScanDiagnostic[];
   lastRefreshAt?: string;
 }
 
@@ -817,9 +715,7 @@ export type OpenPathRequest =
   | { kind: 'default-local' }
   | { kind: 'local-dir'; path: string }
   | { kind: 'skill'; skillId: string }
-  | { kind: 'workspace'; workspaceId: string }
-  /** Reveal a known skill conflict path (occupying copy, duplicate, or blocked target). */
-  | { kind: 'conflict'; skillId: string; path: string };
+  | { kind: 'workspace'; workspaceId: string };
 
 export interface PickDirectoryRequest {
   title?: string;
@@ -846,10 +742,8 @@ export const IPC_CHANNELS = {
   deleteTrashEntry: 'skillshelf:delete-trash-entry',
   emptyTrash: 'skillshelf:empty-trash',
   setActivation: 'skillshelf:set-activation',
-  convertNativeSkill: 'skillshelf:convert-native-skill',
   adoptSkill: 'skillshelf:adopt-skill',
   undo: 'skillshelf:undo',
-  retryActivationRecovery: 'skillshelf:retry-activation-recovery',
   resolveIssue: 'skillshelf:resolve-issue',
   addWorkspace: 'skillshelf:add-workspace',
   removeWorkspace: 'skillshelf:remove-workspace',
@@ -877,7 +771,6 @@ export interface SkillshelfApi {
   removeSource(input: RemoveSourceRequest): Promise<IpcResult<MutationResult>>;
   installSourceSkills(input: InstallSourceSkillsRequest): Promise<IpcResult<InstallSourceResult>>;
   setActivation(input: ActivationRequest): Promise<IpcResult<ActivationResult>>;
-  convertNativeSkill(input: ConvertNativeSkillRequest): Promise<IpcResult<ConvertNativeSkillResult>>;
   adoptSkill(input: AdoptSkillRequest): Promise<IpcResult<AdoptSkillResult>>;
   batchSetActivation(input: BatchActivationRequest): Promise<IpcResult<BatchActivationResult>>;
   batchRemoveSkills(input: BatchRemoveSkillsRequest): Promise<IpcResult<BatchRemoveSkillsResult>>;
@@ -885,7 +778,6 @@ export interface SkillshelfApi {
   deleteTrashEntry(input: DeleteTrashEntryRequest): Promise<IpcResult<MutationResult>>;
   emptyTrash(): Promise<IpcResult<MutationResult>>;
   undo(input: UndoRequest): Promise<IpcResult<ActivationResult>>;
-  retryActivationRecovery(input: RetryActivationRecoveryRequest): Promise<IpcResult<ActivationResult>>;
   resolveIssue(input: ResolveIssueRequest): Promise<IpcResult<MutationResult>>;
   addWorkspace(input: AddWorkspaceRequest): Promise<IpcResult<AddWorkspaceResult>>;
   removeWorkspace(input: RemoveWorkspaceRequest): Promise<IpcResult<RemoveWorkspaceResult>>;

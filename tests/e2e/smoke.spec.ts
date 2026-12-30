@@ -154,7 +154,7 @@ test('enables an in-place workspace skill in global scope by adopting it into th
   expect(await fs.realpath(globalLink)).toBe(await fs.realpath(managedHome));
   // Film no longer lists it; the skill now appears on the global shelf where it is enabled.
   await expect(skillRow(page, 'film-review')).toHaveCount(0);
-  await expect(page.locator('.workspace-inherit-note')).toContainText('另有 1 个全局启用的技能对所有工作区生效');
+  await expect(page.locator('.workspace-inherit-note')).toHaveCount(0);
   await selectScope(page, '全局');
   await waitForInventory(page, 1);
   const globalRow = skillRow(page, 'film-review');

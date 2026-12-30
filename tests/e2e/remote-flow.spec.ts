@@ -79,7 +79,6 @@ test('remote source: preview, install, refresh, conflict resolution, drift prote
   expect(snapshot.activations).toHaveLength(0);
   expect(source.installedSkillNames).toEqual(['daily-brief']);
   expect(source.lastCommit).toBe(commit1);
-  expect(source.uninstalledUpstreamCount).toBe(1);
   expect(dailyBrief.remote?.commit).toBe(commit1);
   const dailyBriefHome = dailyBrief.homePath;
 
@@ -146,7 +145,6 @@ test('remote source: preview, install, refresh, conflict resolution, drift prote
   await expect
     .poll(async () => (await readSnapshot(page)).skills.some((skill) => skill.name === 'weekly-digest'))
     .toBe(false);
-  await expect.poll(async () => (await readSnapshot(page)).sources[0]?.uninstalledUpstreamCount).toBe(2);
   await expect(fs.readFile(path.join(dailyBriefHome, 'SKILL.md'), 'utf8')).resolves.toContain(
     'Updated daily brief from upstream.',
   );

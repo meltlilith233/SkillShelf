@@ -12,7 +12,7 @@ import {
   type Snapshot,
 } from '@shared/contracts';
 import { AppError, asIpcResult } from '../core/errors';
-import { pathKey, resolveKnownSkillPath } from '../core/paths';
+import { pathKey } from '../core/paths';
 import type { SkillshelfService } from '../core/service';
 
 export interface IpcContext {
@@ -24,7 +24,6 @@ export interface IpcContext {
 const previewSchema = z.object({
   reference: z.string(),
   ref: z.string().optional(),
-  subPath: z.string().optional(),
 });
 
 const installSchema = previewSchema.extend({
@@ -40,12 +39,6 @@ const activationSchema = z.object({
   replaceConflicts: z.boolean().optional(),
 });
 
-const convertNativeSkillSchema = z.object({
-  skillId: z.string(),
-  agentId: z.string(),
-  scopeKey: z.string(),
-});
-
 const adoptSkillSchema = z.object({
   skillId: z.string(),
   agentId: z.string().optional(),
@@ -53,8 +46,6 @@ const adoptSkillSchema = z.object({
     .object({
       agentId: z.string(),
       scopeKey: z.string(),
-      replaceConflicts: z.boolean().optional(),
-      keepOtherReaders: z.boolean().optional(),
     })
     .optional(),
 });
@@ -79,18 +70,10 @@ const batchRemoveSkillsSchema = z.object({
 const trashEntrySchema = z.object({ entryId: z.string() });
 
 const undoSchema = z.object({ undoToken: z.string() });
-const retryRecoverySchema = z.object({ retryToken: z.string() });
 
 const resolveIssueSchema = z.object({
   issueId: z.string(),
-  action: z.enum([
-    'keep-local',
-    'adopt-upstream',
-    'retry-refresh',
-    'acknowledge',
-    'retry-activation',
-    'forget-activation',
-  ]),
+  action: z.enum(['keep-local', 'adopt-upstream']),
 });
 
 const addWorkspaceSchema = z.object({ path: z.string(), name: z.string().optional() });
@@ -118,7 +101,6 @@ const openPathSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('local-dir'), path: z.string() }),
   z.object({ kind: z.literal('skill'), skillId: z.string() }),
   z.object({ kind: z.literal('workspace'), workspaceId: z.string() }),
-  z.object({ kind: z.literal('conflict'), skillId: z.string(), path: z.string() }),
 ]);
 
 function parse<T>(schema: z.ZodType<T>, raw: unknown): T {
@@ -154,9 +136,6 @@ export function registerIpc(context: IpcContext): void {
   handle(IPC_CHANNELS.setActivation, (raw): Promise<ActivationResult> =>
     service.setActivation(parse(activationSchema, raw)),
   );
-  handle(IPC_CHANNELS.convertNativeSkill, (raw) =>
-    service.convertNativeSkill(parse(convertNativeSkillSchema, raw)),
-  );
   handle(IPC_CHANNELS.adoptSkill, (raw) =>
     service.adoptSkill(parse(adoptSkillSchema, raw)),
   );
@@ -166,9 +145,6 @@ export function registerIpc(context: IpcContext): void {
   handle(IPC_CHANNELS.deleteTrashEntry, (raw) => service.deleteTrashEntry(parse(trashEntrySchema, raw)));
   handle(IPC_CHANNELS.emptyTrash, () => service.emptyTrash());
   handle(IPC_CHANNELS.undo, (raw): Promise<ActivationResult> => service.undo(parse(undoSchema, raw)));
-  handle(IPC_CHANNELS.retryActivationRecovery, (raw): Promise<ActivationResult> =>
-    service.retryActivationRecovery(parse(retryRecoverySchema, raw)),
-  );
   handle(IPC_CHANNELS.resolveIssue, (raw): Promise<MutationResult> =>
     service.resolveIssue(parse(resolveIssueSchema, raw)),
   );
@@ -204,20 +180,9 @@ export function registerIpc(context: IpcContext): void {
       target = snapshot.skills.find((skill) => skill.id === input.skillId)?.homePath;
     } else if (input.kind === 'workspace') {
       target = snapshot.workspaces.find((workspace) => workspace.id === input.workspaceId)?.path;
-    } else if (input.kind === 'conflict') {
-      target = resolveKnownSkillPath(snapshot, input.skillId, input.path);
     }
     if (!target) throw new AppError('NOT_FOUND', '要打开的目录已不存在。');
     if (!path.isAbsolute(target)) throw new AppError('VALIDATION', '目录路径不合法。');
-    if (input.kind === 'conflict') {
-      try {
-        await fs.lstat(target);
-      } catch {
-        throw new AppError('NOT_FOUND', '要处理的位置已经不存在，请重新检查。');
-      }
-      shell.showItemInFolder(target);
-      return;
-    }
     const error = await shell.openPath(target);
     if (error) throw new AppError('FS_ERROR', `无法打开文件夹：${error}`);
   });

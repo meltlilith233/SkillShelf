@@ -53,13 +53,11 @@ export interface RemoteSourceRecord {
   /** Requested ref; null follows the default branch. */
   ref: string | null;
   resolvedRef: string;
-  subPath: string | null;
   lastCommit?: string;
   lastCheckedAt?: string;
   lastRefreshedAt?: string;
   lastStatus: SourceLastStatus;
   lastError?: string;
-  uninstalledUpstream: Array<{ name: string; pathInSource: string }>;
   /** Complete skill inventory of the repository at the last scan. */
   catalog: SourceCatalogRecord[];
   createdAt: string;
@@ -80,7 +78,6 @@ export interface RemoteSkillRecord {
   statusDetail?: string;
   localOverride: boolean;
   upstreamRemoved: boolean;
-  upstreamRemovedAcknowledged?: boolean;
   lastError?: string;
   lastCheckedAt?: string;
   pendingUpstreamCommit?: string;
@@ -126,10 +123,6 @@ export interface LocalSkillRecord {
     userInvocable: boolean | null;
     note: string;
   };
-  /** Set when a previously workspace-adopted skill is explicitly kept in the global shelf. */
-  keptInGlobal?: boolean;
-  /** Provenance for records created by current adoption paths; legacy records leave it unset. */
-  adoptedOrigin?: 'global';
   /** Original directory a managed copy was moved out of (set when adopted on demand). */
   originPath?: string;
   createdAt: string;
@@ -171,18 +164,7 @@ export interface SettingsRecord extends SettingsView {
 export interface TrashExtraCopyRecord {
   trashPath: string;
   originalHomePath: string;
-  managedKind?: 'local' | 'workspace';
-  /** Managed record id to re-register when this copy lived in the library. */
-  recordId?: string;
-  originPath?: string;
-  adoptedOrigin?: 'global';
-  keptInGlobal?: boolean;
   description: string;
-  invocation: {
-    modelInvocable: boolean | null;
-    userInvocable: boolean | null;
-    note: string;
-  };
 }
 
 /** A local skill directory moved off the shelf into the application recycle bin. */
@@ -192,23 +174,11 @@ export interface TrashEntryRecord {
   name: string;
   description: string;
   ownerScope: string;
-  invocation: {
-    modelInvocable: boolean | null;
-    userInvocable: boolean | null;
-    note: string;
-  };
   /** Absolute location the directory is restored to. */
   originalHomePath: string;
   /** Absolute location inside `<data>/trash` that currently holds the directory. */
   trashPath: string;
   removedAt: string;
-  /** Present when the removed skill lived in the managed library and must be re-registered on restore. */
-  managedKind?: 'local' | 'workspace';
-  /** Managed record id to re-register (defaults to `skillId` for older entries). */
-  recordId?: string;
-  originPath?: string;
-  adoptedOrigin?: 'global';
-  keptInGlobal?: boolean;
   /** Further directories of a skill that had more than one physical copy. */
   extraCopies?: TrashExtraCopyRecord[];
 }
@@ -225,8 +195,6 @@ export interface ConfigState {
   activations: ActivationRecord[];
   issues: Issue[];
   trash: TrashEntryRecord[];
-  /** Paths skipped by local discovery; kept for configurations that predate the recycle bin. */
-  ignoredLocalSkills: string[];
   lastRefreshAt?: string;
 }
 
@@ -251,7 +219,6 @@ export function defaultState(): ConfigState {
     activations: [],
     issues: [],
     trash: [],
-    ignoredLocalSkills: [],
   };
 }
 
@@ -272,16 +239,7 @@ const activationTargetSchema = z.object({
 });
 
 const issueActionSchema = z.object({
-  id: z.enum([
-    'keep-local',
-    'adopt-upstream',
-    'retry-refresh',
-    'acknowledge',
-    'retry-activation',
-    'forget-activation',
-    'restore-to-workspace',
-    'keep-in-global',
-  ]),
+  id: z.enum(['keep-local', 'adopt-upstream']),
   label: z.string(),
   tone: z.enum(['primary', 'danger', 'quiet']),
 });
@@ -297,7 +255,6 @@ const issueSchema = z.object({
     'upstream-removed',
     'activation-broken',
     'activation-blocked',
-    'workspace-adoption',
   ]),
   severity: z.enum(['warning', 'error', 'info']),
   status: z.enum(['open', 'resolved']),
@@ -350,13 +307,11 @@ const configStateSchema = z.object({
       repoUrl: z.string(),
       ref: z.string().nullable(),
       resolvedRef: z.string(),
-      subPath: z.string().nullable(),
       lastCommit: z.string().optional(),
       lastCheckedAt: z.string().optional(),
       lastRefreshedAt: z.string().optional(),
       lastStatus: z.enum(['ok', 'attention', 'failed', 'never']),
       lastError: z.string().optional(),
-      uninstalledUpstream: z.array(z.object({ name: z.string(), pathInSource: z.string() })),
       catalog: z
         .array(
           z.object({
@@ -393,7 +348,6 @@ const configStateSchema = z.object({
       statusDetail: z.string().optional(),
       localOverride: z.boolean(),
       upstreamRemoved: z.boolean(),
-      upstreamRemovedAcknowledged: z.boolean().optional(),
       lastError: z.string().optional(),
       lastCheckedAt: z.string().optional(),
       pendingUpstreamCommit: z.string().optional(),
@@ -417,8 +371,6 @@ const configStateSchema = z.object({
           userInvocable: z.boolean().nullable(),
           note: z.string(),
         }),
-        keptInGlobal: z.boolean().optional(),
-        adoptedOrigin: z.enum(['global']).optional(),
         originPath: z.string().optional(),
         createdAt: z.string(),
         updatedAt: z.string(),
@@ -465,42 +417,21 @@ const configStateSchema = z.object({
         name: z.string(),
         description: z.string(),
         ownerScope: z.string(),
-        invocation: z.object({
-          modelInvocable: z.boolean().nullable(),
-          userInvocable: z.boolean().nullable(),
-          note: z.string(),
-        }),
         originalHomePath: z.string(),
         trashPath: z.string(),
         removedAt: z.string(),
-        managedKind: z.enum(['local', 'workspace']).optional(),
-        recordId: z.string().optional(),
-        originPath: z.string().optional(),
-        adoptedOrigin: z.enum(['global']).optional(),
-        keptInGlobal: z.boolean().optional(),
         extraCopies: z
           .array(
             z.object({
               trashPath: z.string(),
               originalHomePath: z.string(),
-              managedKind: z.enum(['local', 'workspace']).optional(),
-              recordId: z.string().optional(),
-              originPath: z.string().optional(),
-              adoptedOrigin: z.enum(['global']).optional(),
-              keptInGlobal: z.boolean().optional(),
               description: z.string(),
-              invocation: z.object({
-                modelInvocable: z.boolean().nullable(),
-                userInvocable: z.boolean().nullable(),
-                note: z.string(),
-              }),
             }),
           )
           .optional(),
       }),
     )
     .default([]),
-  ignoredLocalSkills: z.array(z.string()).default([]),
   lastRefreshAt: z.string().optional(),
 });
 

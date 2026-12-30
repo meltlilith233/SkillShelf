@@ -24,7 +24,6 @@ import type { AgentView, BatchSummary, ScopeKey, SkillView, Snapshot } from '@sh
 import { api, errorMessage } from '../lib/api';
 import { cn } from '../lib/cn';
 import {
-  inheritedGlobalSkillsForScope,
   ALL_SCOPE,
   GLOBAL_SCOPE,
   scopeLabel,
@@ -252,10 +251,6 @@ export function Inventory({ searchRef }: InventoryProps) {
   const isLibraryView = isGlobal || isAll;
   const scopeName = isAll ? '全部' : isGlobal ? '全局' : (workspace?.name ?? '未知工作区');
   const shelfSkills = useMemo(() => skillsForView(snapshot, scopeKey), [snapshot, scopeKey]);
-  const inheritedGlobal = useMemo(
-    () => (isAll ? [] : inheritedGlobalSkillsForScope(snapshot, scopeKey)),
-    [snapshot, scopeKey, isAll],
-  );
   const total = shelfSkills.length;
 
   // Batch Agent choice starts empty; prune ids that are no longer targetable.
@@ -742,16 +737,6 @@ export function Inventory({ searchRef }: InventoryProps) {
           );
         })}
       </div>
-
-      {!isLibraryView && inheritedGlobal.length > 0 ? (
-        <div className="notice notice--banner workspace-inherit-note" role="status">
-          <Info size={16} strokeWidth={1.8} aria-hidden="true" />
-          <span className="notice__text">另有 {inheritedGlobal.length} 个全局启用的技能对所有工作区生效。</span>
-          <button type="button" className="btn btn--soft btn--sm" onClick={() => setScope('global')}>
-            查看全局
-          </button>
-        </div>
-      ) : null}
 
       {total === 0 ? (
         snapshot.skills.length === 0 ? (

@@ -5,8 +5,6 @@ import {
   type AdoptSkillResult,
   type ActivationRequest,
   type ActivationResult,
-  type ConvertNativeSkillRequest,
-  type ConvertNativeSkillResult,
   type AddCustomAgentRequest,
   type AddCustomAgentResult,
   type AddLocalDirRequest,
@@ -32,7 +30,6 @@ import {
   type RemoveSourceRequest,
   type RemoveWorkspaceRequest,
   type RemoveWorkspaceResult,
-  type RetryActivationRecoveryRequest,
   type RestoreTrashEntryRequest,
   type ResolveIssueRequest,
   type SkillshelfApi,
@@ -59,8 +56,6 @@ const api: SkillshelfApi = {
   installSourceSkills: (input: InstallSourceSkillsRequest) =>
     invoke<InstallSourceResult>(IPC_CHANNELS.installSourceSkills, input),
   setActivation: (input: ActivationRequest) => invoke<ActivationResult>(IPC_CHANNELS.setActivation, input),
-  convertNativeSkill: (input: ConvertNativeSkillRequest) =>
-    invoke<ConvertNativeSkillResult>(IPC_CHANNELS.convertNativeSkill, input),
   adoptSkill: (input: AdoptSkillRequest) => invoke<AdoptSkillResult>(IPC_CHANNELS.adoptSkill, input),
   batchSetActivation: (input: BatchActivationRequest) =>
     invoke<BatchActivationResult>(IPC_CHANNELS.batchSetActivation, input),
@@ -72,8 +67,6 @@ const api: SkillshelfApi = {
     invoke<MutationResult>(IPC_CHANNELS.deleteTrashEntry, input),
   emptyTrash: () => invoke<MutationResult>(IPC_CHANNELS.emptyTrash),
   undo: (input: UndoRequest) => invoke<ActivationResult>(IPC_CHANNELS.undo, input),
-  retryActivationRecovery: (input: RetryActivationRecoveryRequest) =>
-    invoke<ActivationResult>(IPC_CHANNELS.retryActivationRecovery, input),
   resolveIssue: (input: ResolveIssueRequest) => invoke<MutationResult>(IPC_CHANNELS.resolveIssue, input),
   addWorkspace: (input: AddWorkspaceRequest) => invoke<AddWorkspaceResult>(IPC_CHANNELS.addWorkspace, input),
   removeWorkspace: (input: RemoveWorkspaceRequest) => invoke<RemoveWorkspaceResult>(IPC_CHANNELS.removeWorkspace, input),

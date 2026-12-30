@@ -1,7 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { SkillshelfService } from '../../src/core/service';
 import { createSandbox, ensureDir, pathExists, writeSkill, type Sandbox } from '../helpers/fixtures';
 
 let box: Sandbox;
@@ -17,15 +16,6 @@ beforeEach(async () => {
 afterEach(async () => {
   await box?.cleanup();
 });
-
-function makeLinkType(): 'junction' | 'dir' {
-  return process.platform === 'win32' ? 'junction' : 'dir';
-}
-
-async function linkDir(target: string, link: string): Promise<void> {
-  await ensureDir(path.dirname(link));
-  await fs.symlink(target, link, makeLinkType());
-}
 
 describe('workspace-owned skills', () => {
   it('indexes project skills in place without touching project files or the global shelf', async () => {
@@ -207,7 +197,6 @@ describe('workspace-owned skills', () => {
     const skill = skills[0]!;
     expect(skill.ownerScope).toBe(ws);
     expect(skill.homePath).toBe(sharedCopyReal);
-    expect(skill.duplicates).toEqual([]);
     expect(skill.copies.map((copy) => copy.path)).toEqual([sharedCopyReal, claudeCopyReal]);
     expect(skill.copies.every((copy) => !copy.managed)).toBe(true);
 
@@ -408,137 +397,7 @@ describe('workspace-owned skills', () => {
       enabled: true,
     });
     expect(enabled.verified).toBe(true);
-    const rescanned = await box.service.scan();
     expect(await fs.realpath(path.join(project, '.claude', 'skills', 'global-adopted'))).toBe(after.homePath);
-    expect(rescanned.issues.some((item) => item.kind === 'workspace-adoption')).toBe(false);
-  });
-});
-
-describe('legacy workspace adoption recovery', () => {
-  function legacyConfig(project: string, libraryHome: string, linkPath: string, extra: Partial<Record<string, unknown>> = {}) {
-    const now = new Date().toISOString();
-    return {
-      schemaVersion: 1,
-      settings: {
-        refreshIntervalMinutes: 0,
-        closeToTray: true,
-        theme: 'system',
-        localDiscoveryDirs: [],
-      },
-      workspaces: [{ id: 'ws-legacy', name: 'Legacy Project', path: project, createdAt: now }],
-      customAgents: [],
-      sources: [],
-      remoteSkills: [],
-      localSkills: [
-        {
-          id: 'local_legacy',
-          name: 'legacy-skill',
-          description: 'Adopted from a workspace.',
-          homePath: libraryHome,
-          invocation: { modelInvocable: null, userInvocable: null, note: '' },
-          createdAt: now,
-          updatedAt: now,
-        },
-      ],
-      activations: [
-        {
-          id: 'act_legacy',
-          skillId: 'local_legacy',
-          skillName: 'legacy-skill',
-          agentId: 'claude-code',
-          scopeKey: 'ws-legacy',
-          targets: [
-            {
-              path: linkPath,
-              rootPath: path.dirname(linkPath),
-              rootLabel: '项目 Claude 目录',
-              rootScope: 'workspace',
-              workspaceId: 'ws-legacy',
-              createdBy: 'app',
-              addedAt: now,
-            },
-          ],
-          createdAt: now,
-        },
-      ],
-      issues: [],
-      ignoredLocalSkills: [],
-      ...extra,
-    };
-  }
-
-  it('moves an unambiguous adopted skill back into its project and removes the global record', async () => {
-    const project = path.join(box.root, 'legacy-project');
-    const legacyHome = path.join(box.data, 'library', 'local', 'legacy-skill');
-    await writeSkill(path.dirname(legacyHome), 'legacy-skill', {
-      files: { 'asset.txt': 'keep this\n' },
-    });
-    const linkPath = path.join(project, '.claude', 'skills', 'legacy-skill');
-    await linkDir(legacyHome, linkPath);
-    const config = legacyConfig(project, legacyHome, linkPath);
-    await fs.writeFile(path.join(box.data, 'config.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
-    await ensureDir(path.join(box.home, '.claude'));
-
-    const service = new SkillshelfService({ homeDir: box.home, dataDir: box.data });
-    const snapshot = await service.init();
-    const skill = snapshot.skills.find((item) => item.name === 'legacy-skill')!;
-    expect(skill.ownerScope).toBe('ws-legacy');
-    expect(skill.homePath).toBe(await fs.realpath(path.join(project, '.claude', 'skills', 'legacy-skill')));
-    expect((await fs.lstat(path.join(project, '.claude', 'skills', 'legacy-skill'))).isSymbolicLink()).toBe(false);
-    expect(await fs.readFile(path.join(project, '.claude', 'skills', 'legacy-skill', 'asset.txt'), 'utf8')).toBe(
-      'keep this\n',
-    );
-    expect(await pathExists(legacyHome)).toBe(false);
-    expect(snapshot.activations).toHaveLength(0);
-    expect(snapshot.issues.some((item) => item.kind === 'workspace-adoption' && item.status === 'open')).toBe(false);
-  });
-
-  it('keeps an ambiguous adopted skill in the global shelf with a resolvable notice', async () => {
-    const project = path.join(box.root, 'legacy-ambiguous');
-    const legacyHome = path.join(box.data, 'library', 'local', 'legacy-skill');
-    await writeSkill(path.dirname(legacyHome), 'legacy-skill');
-    const linkPath = path.join(project, '.claude', 'skills', 'legacy-skill');
-    await linkDir(legacyHome, linkPath);
-    const config = legacyConfig(project, legacyHome, linkPath);
-    // Also globally enabled, so the original project path is not the only owner.
-    const now = new Date().toISOString();
-    (config.activations as unknown[]).push({
-      id: 'act_global',
-      skillId: 'local_legacy',
-      skillName: 'legacy-skill',
-      agentId: 'claude-code',
-      scopeKey: 'global',
-      targets: [
-        {
-          path: path.join(box.home, '.claude', 'skills', 'legacy-skill'),
-          rootPath: path.join(box.home, '.claude', 'skills'),
-          rootLabel: 'Claude 用户目录',
-          rootScope: 'global',
-          workspaceId: null,
-          createdBy: 'app',
-          addedAt: now,
-        },
-      ],
-      createdAt: now,
-    });
-    await linkDir(legacyHome, path.join(box.home, '.claude', 'skills', 'legacy-skill'));
-    await fs.writeFile(path.join(box.data, 'config.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
-
-    const service = new SkillshelfService({ homeDir: box.home, dataDir: box.data });
-    const snapshot = await service.init();
-    const skill = snapshot.skills.find((item) => item.name === 'legacy-skill')!;
-    expect(skill.ownerScope).toBe('global');
-    expect(await pathExists(legacyHome)).toBe(true);
-    const issue = snapshot.issues.find((item) => item.kind === 'workspace-adoption' && item.status === 'open')!;
-    expect(issue).toBeDefined();
-    expect(issue.actions.map((action) => action.id)).toContain('keep-in-global');
-    expect(issue.actions.map((action) => action.id)).not.toContain('restore-to-workspace');
-
-    const kept = await service.resolveIssue({ issueId: issue.id, action: 'keep-in-global' });
-    expect(kept.snapshot.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(false);
-    const rescanned = await service.scan();
-    expect(rescanned.issues.some((item) => item.kind === 'workspace-adoption' && item.status === 'open')).toBe(false);
-    expect(rescanned.skills.find((item) => item.name === 'legacy-skill')?.ownerScope).toBe('global');
   });
 });
 
@@ -585,179 +444,13 @@ describe('native workspace skill adoption', () => {
     };
   }
 
-  it('moves the Home into the managed library, keeps other projections, and makes DSH toggleable', async () => {
-    const { project, ws, skillId, home, workbuddyLink } = await seedNativeProject();
-    const before = await fs.readFile(path.join(home, 'SKILL.md'), 'utf8');
-
-    const converted = await box.service.convertNativeSkill({ skillId, agentId: 'dsh', scopeKey: ws });
-    expect(converted.verified).toBe(true);
-    expect(converted.outcome).toBe('inactive');
-    expect(converted.originPath).toBe(home);
-    expect(converted.undoToken).toBeTruthy();
-
-    const managedHome = path.join(box.data, 'library', 'workspaces', ws, 'film-review');
-    expect(converted.managedHomePath).toBe(await fs.realpath(managedHome));
-    expect(await pathExists(path.join(project, '.agents', 'skills', 'film-review'))).toBe(false);
-    expect(await pathExists(path.join(project, '.agents', 'skills'))).toBe(true);
-    expect((await fs.lstat(managedHome)).isDirectory()).toBe(true);
-    expect(await fs.readFile(path.join(managedHome, 'SKILL.md'), 'utf8')).toBe(before);
-    expect(await fs.readFile(path.join(managedHome, 'notes', 'keep.txt'), 'utf8')).toBe('project asset\n');
-    expect(converted.movedProjections).toEqual([
-      {
-        agentId: 'workbuddy',
-        agentName: 'WorkBuddy',
-        path: workbuddyLink,
-        displayPath: expect.stringContaining('.workbuddy'),
-      },
-    ]);
-
-    // WorkBuddy link now points at the managed Home and stays verified.
-    expect((await fs.lstat(workbuddyLink)).isSymbolicLink()).toBe(true);
-    expect(await fs.realpath(workbuddyLink)).toBe(await fs.realpath(managedHome));
-    const snapshot = converted.snapshot;
-    const skill = snapshot.skills.find((item) => item.id === skillId)!;
-    expect(skill.ownerScope).toBe(ws);
-    expect(skill.managedHome).toBe(true);
-    expect(skill.homePath).toBe(await fs.realpath(managedHome));
-    expect(snapshot.skills.filter((item) => item.name === 'film-review')).toHaveLength(1);
-    expect(snapshot.effective[skillId]!['dsh']![ws]).toMatchObject({ visible: false, status: 'not-visible' });
-    expect(snapshot.effective[skillId]!['workbuddy']![ws]).toMatchObject({
-      visible: true,
-      status: 'available',
-      via: 'workspace',
-    });
-    expect(snapshot.activations.find((item) => item.agentId === 'workbuddy')).toMatchObject({ status: 'active' });
-
-    // DSH can now be enabled through its normal materialize root and disabled again.
-    const enabled = await box.service.setActivation({ skillId, agentId: 'dsh', scopeKey: ws, enabled: true });
-    expect(enabled.verified).toBe(true);
-    const dshLink = path.join(project, '.dsh', 'skills', 'film-review');
-    expect((await fs.lstat(dshLink)).isSymbolicLink()).toBe(true);
-    expect(await fs.realpath(dshLink)).toBe(await fs.realpath(managedHome));
-    expect(enabled.snapshot.effective[skillId]!['dsh']![ws]).toMatchObject({
-      visible: true,
-      status: 'available',
-      via: 'workspace',
-    });
-    const disabled = await box.service.setActivation({ skillId, agentId: 'dsh', scopeKey: ws, enabled: false });
-    expect(disabled.verified).toBe(true);
-    expect(await pathExists(dshLink)).toBe(false);
-    expect(disabled.snapshot.effective[skillId]!['dsh']![ws]).toMatchObject({
-      visible: false,
-      status: 'not-visible',
-    });
-
-    // Rescans and restarts keep the managed Home and the same skill id.
-    const rescanned = await box.service.scan();
-    expect(rescanned.skills.find((item) => item.id === skillId)).toMatchObject({
-      managedHome: true,
-      ownerScope: ws,
-    });
-    const restarted = new SkillshelfService({ homeDir: box.home, dataDir: box.data });
-    const restartedSnapshot = await restarted.init();
-    expect(restartedSnapshot.skills.find((item) => item.id === skillId)).toMatchObject({
-      managedHome: true,
-      homePath: await fs.realpath(managedHome),
-    });
-  });
-
-  it('undoes an adoption by moving the Home and projections back', async () => {
-    const { ws, skillId, home, workbuddyLink } = await seedNativeProject();
-    const converted = await box.service.convertNativeSkill({ skillId, agentId: 'dsh', scopeKey: ws });
-    const managedHome = path.join(box.data, 'library', 'workspaces', ws, 'film-review');
-    expect(await pathExists(managedHome)).toBe(true);
-
-    const undone = await box.service.undo({ undoToken: converted.undoToken! });
-    expect(undone.verified).toBe(true);
-    expect(undone.outcome).toBe('active');
-    expect(undone.message).toContain('已撤销');
-
-    expect(await pathExists(managedHome)).toBe(false);
-    expect((await fs.lstat(home)).isDirectory()).toBe(true);
-    expect((await fs.lstat(home)).isSymbolicLink()).toBe(false);
-    expect(await pathExists(path.join(home, 'notes', 'keep.txt'))).toBe(true);
-    expect(await fs.realpath(workbuddyLink)).toBe(home);
-    const skill = undone.snapshot.skills.find((item) => item.id === skillId)!;
-    expect(skill.managedHome).toBeUndefined();
-    expect(skill.homePath).toBe(home);
-    expect(undone.snapshot.effective[skillId]!['dsh']![ws]).toMatchObject({ visible: true, via: 'native' });
-    expect(undone.snapshot.effective[skillId]!['workbuddy']![ws]).toMatchObject({
-      visible: true,
-      via: 'workspace',
-    });
-    expect(undone.snapshot.activations).toHaveLength(1);
-    // The same token cannot be replayed.
-    await expect(box.service.undo({ undoToken: converted.undoToken! })).rejects.toMatchObject({ code: 'UNDO_EXPIRED' });
-
-    // A fresh native adoption still works after the undo.
-    const again = await box.service.convertNativeSkill({ skillId, agentId: 'dsh', scopeKey: ws });
-    expect(again.verified).toBe(true);
-    expect(await pathExists(managedHome)).toBe(true);
-  });
-
-  it('leaves the original directory and links untouched when the managed target is occupied', async () => {
-    const { ws, skillId, home, workbuddyLink } = await seedNativeProject();
-    const occupied = path.join(box.data, 'library', 'workspaces', ws, 'film-review');
-    await writeSkill(path.dirname(occupied), 'film-review', { description: 'A stray managed directory.' });
-
-    await expect(
-      box.service.convertNativeSkill({ skillId, agentId: 'dsh', scopeKey: ws }),
-    ).rejects.toMatchObject({ code: 'CONFLICT' });
-
-    expect((await fs.lstat(home)).isDirectory()).toBe(true);
-    expect((await fs.lstat(home)).isSymbolicLink()).toBe(false);
-    expect(await fs.realpath(workbuddyLink)).toBe(home);
-    expect(await fs.realpath(path.join(box.data, 'library', 'workspaces', ws, 'film-review'))).toBe(
-      await fs.realpath(occupied),
-    );
-    const rescanned = await box.service.scan();
-    expect(rescanned.effective[skillId]!['dsh']![ws]).toMatchObject({ visible: true, via: 'native' });
-    expect(rescanned.skills.find((item) => item.id === skillId)?.managedHome).toBeUndefined();
-  });
-
-  it('only adopts workspace skills that are natively visible to the chosen Agent', async () => {
-    const { ws, skillId, home } = await seedNativeProject();
-    await expect(
-      box.service.convertNativeSkill({ skillId, agentId: 'claude-code', scopeKey: ws }),
-    ).rejects.toMatchObject({ code: 'CONFLICT' });
-    expect((await fs.lstat(home)).isSymbolicLink()).toBe(false);
-
-    // A global-shelf skill is refused even when an Agent reads its directory directly.
-    const globalSkill = await writeSkill(box.skillsDir, 'global-native');
-    const scanned = await box.service.scan();
-    const globalView = scanned.skills.find((item) => item.name === 'global-native')!;
-    await expect(
-      box.service.convertNativeSkill({ skillId: globalView.id, agentId: 'dsh', scopeKey: 'global' }),
-    ).rejects.toMatchObject({ code: 'VALIDATION' });
-
-    // A second physical copy is not the primary Home, so the legacy native conversion refuses it.
-    const project = path.join(box.root, 'project-native-copy');
-    await writeSkill(path.join(project, '.agents', 'skills'), 'acestep');
-    const claudeCopy = await writeSkill(path.join(project, '.claude', 'skills'), 'acestep');
-    const added = await box.service.addWorkspace({ path: project });
-    const copySkill = added.snapshot.skills.find((item) => item.name === 'acestep')!;
-    expect(added.snapshot.effective[copySkill.id]!['claude-code']![added.workspaceId]).toMatchObject({
-      via: 'native',
-    });
-    await expect(
-      box.service.convertNativeSkill({
-        skillId: copySkill.id,
-        agentId: 'claude-code',
-        scopeKey: added.workspaceId,
-      }),
-    ).rejects.toMatchObject({ code: 'CONFLICT' });
-    expect((await fs.lstat(claudeCopy)).isSymbolicLink()).toBe(false);
-    expect(await pathExists(globalSkill)).toBe(true);
-  });
-
   it('moves a managed workspace skill into the recycle bin when removed and keeps its files when only the workspace is removed', async () => {
     const first = await seedNativeProject();
-    const converted = await box.service.convertNativeSkill({
+    const converted = await box.service.adoptSkill({
       skillId: first.skillId,
       agentId: 'dsh',
-      scopeKey: first.ws,
     });
-    const managedHome = converted.managedHomePath;
+    const managedHome = converted.adoptedCopies[0]!.managedHomePath;
     expect(await pathExists(managedHome)).toBe(true);
 
     const removedSkill = await box.service.removeSkills({ skillIds: [first.skillId] });
@@ -773,13 +466,13 @@ describe('native workspace skill adoption', () => {
     expect(rescanned.skills.some((item) => item.id === first.skillId)).toBe(false);
 
     const second = await seedNativeProject('project-native-removed');
-    const convertedSecond = await box.service.convertNativeSkill({
+    const convertedSecond = await box.service.adoptSkill({
       skillId: second.skillId,
       agentId: 'dsh',
-      scopeKey: second.ws,
     });
+    const managedSecond = convertedSecond.adoptedCopies[0]!.managedHomePath;
     const workspaceRemoved = await box.service.removeWorkspace({ workspaceId: second.ws });
-    expect(await pathExists(convertedSecond.managedHomePath)).toBe(true);
+    expect(await pathExists(managedSecond)).toBe(true);
     expect(await pathExists(path.join(second.project, '.agents', 'skills', 'film-review'))).toBe(false);
     expect(await pathExists(second.workbuddyLink)).toBe(false);
     expect(workspaceRemoved.snapshot.skills.some((item) => item.id === second.skillId)).toBe(false);

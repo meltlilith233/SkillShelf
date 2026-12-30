@@ -212,45 +212,6 @@ describe('recycle bin', () => {
     expect(after.skills.some((item) => item.name === 'clash-name')).toBe(true);
   });
 
-  it('migrates directories left in ignoredLocalSkills into the recycle bin on startup', async () => {
-    const legacyDir = await writeSkill(box.skillsDir, 'legacy-ignored');
-    const config = {
-      schemaVersion: 1,
-      settings: {
-        refreshIntervalMinutes: 0,
-        closeToTray: true,
-        theme: 'system',
-        localDiscoveryDirs: [],
-      },
-      workspaces: [],
-      customAgents: [],
-      sources: [],
-      remoteSkills: [],
-      localSkills: [],
-      managedWorkspaceSkills: [],
-      activations: [],
-      issues: [],
-      ignoredLocalSkills: [legacyDir],
-    };
-    await fs.writeFile(path.join(box.data, 'config.json'), `${JSON.stringify(config, null, 2)}\n`, 'utf8');
-    const service = new SkillshelfService({ homeDir: box.home, dataDir: box.data });
-    const snapshot = await service.init();
-    expect(snapshot.skills.some((item) => item.name === 'legacy-ignored')).toBe(false);
-    expect(snapshot.trash).toHaveLength(1);
-    const entry = snapshot.trash[0]!;
-    expect(entry).toMatchObject({ name: 'legacy-ignored', originalHomePath: legacyDir });
-    expect(await pathExists(legacyDir)).toBe(false);
-    expect(await pathExists(path.join(entry.trashPath, 'SKILL.md'))).toBe(true);
-    const saved = JSON.parse(await fs.readFile(path.join(box.data, 'config.json'), 'utf8')) as {
-      ignoredLocalSkills: string[];
-    };
-    expect(saved.ignoredLocalSkills).toEqual([]);
-
-    const restored = await service.restoreTrashEntry({ entryId: entry.id });
-    expect(restored.snapshot.skills.some((item) => item.name === 'legacy-ignored')).toBe(true);
-    expect(await pathExists(legacyDir)).toBe(true);
-  });
-
   it('rejects deleting a trash entry whose stored path points outside the trash directory', async () => {
     await writeSkill(box.skillsDir, 'outside-delete');
     const scanned = await box.service.scan();

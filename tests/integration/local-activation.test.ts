@@ -456,13 +456,15 @@ describe('shadowing and conflicts', () => {
       (item) => item.status === 'open' && item.skillId === skill.id && item.kind === 'activation-blocked',
     );
     expect(issue).toBeDefined();
-    expect(issue?.actions.map((action) => action.id)).toContain('retry-activation');
+    expect(issue?.actions).toEqual([]);
     expect(blocked.snapshot.activations).toHaveLength(0);
 
     await fs.rm(occupied, { recursive: true, force: true });
-    const resolved = await box.service.resolveIssue({
-      issueId: issue!.id,
-      action: 'retry-activation',
+    const resolved = await box.service.setActivation({
+      skillId: skill.id,
+      agentId: 'claude-code',
+      scopeKey: 'global',
+      enabled: true,
     });
     expect(resolved.snapshot.activations.find(
       (item) => item.skillId === skill.id && item.agentId === 'claude-code' && item.scopeKey === 'global',
@@ -526,13 +528,16 @@ describe('shadowing and conflicts', () => {
       (item) => item.status === 'open' && item.kind === 'activation-blocked' && item.skillId === skill.id,
     )!;
     expect(issue).toBeDefined();
-    expect(issue.actions.map((action) => action.id)).toEqual(
-      expect.arrayContaining(['retry-activation', 'forget-activation']),
-    );
+    expect(issue.actions).toEqual([]);
     expect(await fs.readFile(path.join(target, 'notes.txt'), 'utf8')).toBe('user-owned content');
 
     await fs.rm(target, { recursive: true, force: true });
-    const repaired = await box.service.resolveIssue({ issueId: issue.id, action: 'retry-activation' });
+    const repaired = await box.service.setActivation({
+      skillId: skill.id,
+      agentId: 'claude-code',
+      scopeKey: 'global',
+      enabled: true,
+    });
     expect(findActivation(repaired.snapshot, skill.id, 'claude-code', 'global')?.status).toBe('active');
     expect(repaired.snapshot.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(false);
     expect(await pathExists(target)).toBe(true);
@@ -714,7 +719,6 @@ describe('local discovery directories and duplicates', () => {
     const skill = matches[0]!;
     expect(skill.description).toBe('First copy.');
     const duplicateReal = await fs.realpath(duplicate);
-    expect(skill.duplicates).toEqual([]);
     expect(skill.copies.map((copy) => copy.path).sort()).toEqual([firstReal, duplicateReal].sort());
     expect(await pathExists(path.join(duplicate, 'SKILL.md'))).toBe(true);
     expect(await fs.readFile(path.join(duplicate, 'SKILL.md'), 'utf8')).toContain('Second copy.');

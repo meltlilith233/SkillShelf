@@ -239,11 +239,9 @@ describe('same-name skill copies', () => {
     expect(rows[0]!.id).toBe(skill.id);
     expect(rows[0]!.homePath).toBe(sharedReal);
     expect(rows[0]!.description).toBe('Shared copy.');
-    expect(rows[0]!.duplicates).toEqual([]);
     expect(rows[0]!.copies).toHaveLength(2);
     expect(rows[0]!.copies[0]).toMatchObject({ path: sharedReal, managed: false });
     expect(rows[0]!.copies[1]).toMatchObject({ path: expect.stringContaining('acestep--claude'), originPath: claudeReal });
-    expect(snapshot.diagnostics.some((item) => item.code === 'duplicate-local')).toBe(false);
     expect(snapshot.effective[skill.id]!['claude-code']![ws]).toMatchObject({ visible: false });
 
     const removed = await restarted.removeSkills({ skillIds: [skill.id] });
@@ -260,7 +258,6 @@ describe('same-name skill copies', () => {
     expect(restoredRows).toHaveLength(1);
     expect(restoredRows[0]!.id).toBe(skill.id);
     expect(restoredRows[0]!.copies).toHaveLength(2);
-    expect(restoredRows[0]!.copies.some((copy) => copy.originPath === claudeReal)).toBe(true);
   });
 
   it('keeps the primary record when the other global copy is adopted first', async () => {
@@ -295,10 +292,8 @@ describe('same-name skill copies', () => {
     expect(rows[0]!.id).toBe(skill.id);
     expect(rows[0]!.homePath).toBe(await fs.realpath(path.join(box.data, 'library', 'local', 'global-twin')));
     expect(rows[0]!.description).toBe('Shared global.');
-    expect(rows[0]!.duplicates).toEqual([]);
     expect(rows[0]!.copies).toHaveLength(2);
     expect(rows[0]!.copies.every((copy) => copy.managed)).toBe(true);
-    expect(snapshot.diagnostics.some((item) => item.code === 'duplicate-local')).toBe(false);
   });
 
   it('stops every directly read copy of the clicked Agent and reports the directory count', async () => {
@@ -324,7 +319,7 @@ describe('same-name skill copies', () => {
     expect(adopted.snapshot.effective[skill.id]!['codex']![ws]).toMatchObject({ visible: false });
   });
 
-  it('drops a missing trash copy from the entry instead of orphaning the others', async () => {
+  it('keeps a trash entry with a missing copy and refuses to restore it until it is deleted', async () => {
     const project = path.join(box.root, 'project-partial-trash');
     const sharedCopy = await writeSkill(path.join(project, '.agents', 'skills'), 'partial-trash', {
       description: 'Shared copy.',
@@ -342,13 +337,15 @@ describe('same-name skill copies', () => {
     const rescanned = await box.service.scan();
     expect(rescanned.trash).toHaveLength(1);
     expect(rescanned.trash[0]!.id).toBe(entry.id);
-    expect(rescanned.trash[0]!.extraCopies).toBeUndefined();
+    expect(rescanned.trash[0]!.extraCopies).toHaveLength(1);
 
-    const restored = await box.service.restoreTrashEntry({ entryId: entry.id });
-    expect((await fs.lstat(sharedCopy)).isDirectory()).toBe(true);
+    await expect(box.service.restoreTrashEntry({ entryId: entry.id })).rejects.toMatchObject({
+      code: 'NOT_FOUND',
+    });
+    expect(await pathExists(sharedCopy)).toBe(false);
     expect(await pathExists(claudeCopy)).toBe(false);
-    expect(restored.snapshot.trash).toHaveLength(0);
-    expect(restored.snapshot.skills.find((item) => item.name === 'partial-trash')?.copies).toHaveLength(1);
+    const deleted = await box.service.deleteTrashEntry({ entryId: entry.id });
+    expect(deleted.snapshot.trash).toHaveLength(0);
   });
 
   it('removes and restores every directory of a multi-copy skill together', async () => {

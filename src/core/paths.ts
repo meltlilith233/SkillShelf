@@ -1,7 +1,6 @@
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import type { Snapshot } from '../shared/contracts';
 
 export const IS_WINDOWS = process.platform === 'win32';
 
@@ -181,33 +180,4 @@ export function toPosixRelative(root: string, target: string): string {
 
 export function windowsPathDepth(input: string): number {
   return input.split('/').length;
-}
-
-/**
- * Resolve a conflict path only when it belongs to the given skill's real
- * inventory: its Home, duplicates, effective presences, or activation targets.
- * Used by the shell bridge before revealing a folder in the file manager.
- */
-export function resolveKnownSkillPath(snapshot: Snapshot, skillId: string, candidate: string): string | undefined {
-  if (!candidate || !path.isAbsolute(candidate)) return undefined;
-  const skill = snapshot.skills.find((item) => item.id === skillId);
-  if (!skill) return undefined;
-  const known: string[] = [
-    skill.homePath,
-    ...(skill.copies ?? []).map((copy) => copy.path),
-    ...skill.duplicates.map((item) => item.path),
-  ];
-  const cells = snapshot.effective[skillId] ?? {};
-  for (const scopes of Object.values(cells)) {
-    for (const cell of Object.values(scopes)) {
-      if (cell.winner?.path) known.push(cell.winner.path);
-      if (cell.shadowedBy?.path) known.push(cell.shadowedBy.path);
-      for (const presence of cell.presences) known.push(presence.path);
-    }
-  }
-  for (const activation of snapshot.activations) {
-    if (activation.skillId !== skillId) continue;
-    for (const target of activation.targets) known.push(target.path);
-  }
-  return known.find((item) => samePath(item, candidate));
 }

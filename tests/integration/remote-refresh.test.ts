@@ -71,7 +71,6 @@ describe('remote preview and installation', () => {
     const preview = await box.service.previewSource({ reference: SOURCE_REFERENCE });
     expect(preview.repositoryLabel).toBe('demo/skills');
     expect(preview.resolvedRef).toBe('main');
-    expect(preview.subPath).toBeNull();
     expect(preview.candidates.map((candidate) => candidate.name).sort()).toEqual(['alpha-skill', 'beta-skill']);
     const alpha = preview.candidates.find((candidate) => candidate.name === 'alpha-skill')!;
     expect(alpha.pathInSource).toBe('skills/alpha');
@@ -101,15 +100,13 @@ describe('remote preview and installation', () => {
     expect(source.id).toBe(installed.sourceId);
     expect(source.installedSkillNames).toEqual(['beta-skill']);
     expect(source.lastCommit).toBe(preview.commit);
-    expect(source.uninstalledUpstreamCount).toBe(1);
     expect(installed.snapshot.issues).toHaveLength(0);
   });
 
-  it('supports tree URLs and explicit subpaths, including a root-level skill repository', async () => {
+  it('supports tree URLs and root-level skill repositories', async () => {
     const treePreview = await box.service.previewSource({
       reference: `https://github.com/demo/skills/tree/main/skills/alpha`,
     });
-    expect(treePreview.subPath).toBe('skills/alpha');
     expect(treePreview.resolvedRef).toBe('main');
     // The source always covers the whole repository; the subpath is only a selection hint.
     expect(treePreview.candidates.map((candidate) => candidate.name).sort()).toEqual(['alpha-skill', 'beta-skill']);
@@ -164,11 +161,7 @@ describe('remote preview and installation', () => {
     void gamma;
     await repo.commit('add gamma');
     const refreshed = await box.service.refreshSource(sourceId, 'manual');
-    const report = refreshed.reports[0]!;
-    expect(report.changes.some((change) => change.kind === 'new-upstream')).toBe(true);
-    expect(report.title).toContain('新增');
     expect(refreshed.snapshot.skills.map((skill) => skill.name)).toEqual(['alpha-skill']);
-    expect(refreshed.snapshot.sources[0]!.uninstalledUpstreamCount).toBe(2);
     expect(refreshed.snapshot.issues).toHaveLength(0);
     expect(refreshed.snapshot.skills.some((skill) => skill.name === 'gamma-skill')).toBe(false);
 
@@ -187,7 +180,6 @@ describe('remote preview and installation', () => {
     expect(additional.installedNames).toEqual(['gamma-skill']);
     expect(additional.snapshot.skills.map((skill) => skill.name).sort()).toEqual(['alpha-skill', 'gamma-skill']);
     expect(additional.snapshot.sources).toHaveLength(1);
-    expect(additional.snapshot.sources[0]!.uninstalledUpstreamCount).toBe(1);
     expect(installed.snapshot.skills).toHaveLength(1);
   });
 });
@@ -316,7 +308,7 @@ describe('invalid updates, removals and source failures', () => {
     expect(failed.snapshot.effective[skill.id]!['claude-code']!.global.visible).toBe(true);
     const issue = openIssue(failed.snapshot, skill.id, 'update-failed')!;
     expect(issue).toBeDefined();
-    expect(issue.actions.map((action) => action.id)).toEqual(['retry-refresh']);
+    expect(issue.actions).toEqual([]);
 
     await repo.write(
       'skills/alpha/SKILL.md',
@@ -331,7 +323,7 @@ describe('invalid updates, removals and source failures', () => {
     expect(recovered.snapshot.issues.some((item) => item.skillId === skill.id && item.status === 'open')).toBe(false);
   });
 
-  it('retains and marks an upstream-removed skill without deleting it, and stays quiet after acknowledgement', async () => {
+  it('retains and marks an upstream-removed skill without deleting it until upstream restores it', async () => {
     const { sourceId, skill } = await installAlpha({ enableClaude: true });
     await repo.remove('skills/alpha');
     await repo.commit('remove alpha upstream');
@@ -345,14 +337,11 @@ describe('invalid updates, removals and source failures', () => {
     expect(refreshed.snapshot.effective[skill.id]!['claude-code']!.global.visible).toBe(true);
     const issue = openIssue(refreshed.snapshot, skill.id, 'upstream-removed')!;
     expect(issue.severity).toBe('info');
-    expect(issue.actions.map((action) => action.id)).toEqual(['acknowledge']);
-
-    const acknowledged = await box.service.resolveIssue({ issueId: issue.id, action: 'acknowledge' });
-    expect(acknowledged.snapshot.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(false);
+    expect(issue.actions).toEqual([]);
     const rescanned = await box.service.scan();
-    expect(rescanned.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(false);
+    expect(rescanned.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(true);
     const refreshedAgain = await box.service.refreshSource(sourceId, 'manual');
-    expect(refreshedAgain.snapshot.issues.some((item) => item.skillId === skill.id && item.status === 'open')).toBe(false);
+    expect(refreshedAgain.snapshot.issues.some((item) => item.skillId === skill.id && item.status === 'open')).toBe(true);
 
     // Upstream restores the skill with new content: it syncs again and clears the marker.
     await repo.skill('skills', 'alpha', { name: 'alpha-skill', description: 'Restored alpha.' });
@@ -361,6 +350,7 @@ describe('invalid updates, removals and source failures', () => {
     const restoredSkill = restored.snapshot.skills.find((item) => item.id === skill.id)!;
     expect(restoredSkill.status).toBe('ready');
     expect(restoredSkill.description).toBe('Restored alpha.');
+    expect(restored.snapshot.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(false);
   });
 
   it('records source fetch failures without harming existing inventory or activations, and retries', async () => {
@@ -379,10 +369,10 @@ describe('invalid updates, removals and source failures', () => {
     const issue = failed.snapshot.issues.find(
       (item) => item.status === 'open' && item.kind === 'source-failed' && item.sourceId === sourceId,
     )!;
-    expect(issue.actions.map((action) => action.id)).toEqual(['retry-refresh', 'acknowledge']);
+    expect(issue.actions).toEqual([]);
 
     await fs.rename(originAway, repo.dir);
-    const retried = await box.service.resolveIssue({ issueId: issue.id, action: 'retry-refresh' });
+    const retried = await box.service.refreshSource(sourceId, 'manual');
     expect(retried.snapshot.sources[0]!.lastStatus).not.toBe('failed');
     expect(retried.snapshot.issues.some((item) => item.id === issue.id && item.status === 'open')).toBe(false);
     expect(retried.snapshot.skills.find((item) => item.id === skill.id)?.status).toBe('ready');

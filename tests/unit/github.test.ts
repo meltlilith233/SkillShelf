@@ -59,10 +59,10 @@ describe('resolveLocator', () => {
 
   it('follows the default branch when no ref is given', () => {
     const result = resolveLocator(parsed('acme/skills'), {}, ['main', 'dev'], 'main');
-    expect(result).toEqual({ ref: null, resolvedRef: 'main', refLabel: 'main', subPath: null });
+    expect(result).toEqual({ ref: null, resolvedRef: 'main', refLabel: 'main' });
   });
 
-  it('splits a standard tree URL into ref and subpath', () => {
+  it('uses the ref from a standard tree URL and scans the whole repository', () => {
     const result = resolveLocator(
       parsed('https://github.com/acme/skills/tree/main/skills/alpha'),
       {},
@@ -70,7 +70,6 @@ describe('resolveLocator', () => {
       'main',
     );
     expect(result.ref).toBe('main');
-    expect(result.subPath).toBe('skills/alpha');
   });
 
   it('chooses the longest matching branch name for slash-containing refs', () => {
@@ -81,7 +80,6 @@ describe('resolveLocator', () => {
       'main',
     );
     expect(result.ref).toBe('feature/search');
-    expect(result.subPath).toBe('skills/alpha');
   });
 
   it('falls back to the first segment when no remote ref matches', () => {
@@ -92,39 +90,21 @@ describe('resolveLocator', () => {
       'main',
     );
     expect(result.ref).toBe('unknown');
-    expect(result.subPath).toBe('skills/alpha');
   });
 
-  it('honours explicit ref and subpath overrides', () => {
+  it('honours an explicit ref override', () => {
     const result = resolveLocator(
       parsed('https://github.com/acme/skills/tree/main/skills/alpha'),
-      { ref: 'feature/x', subPath: 'catalog' },
+      { ref: 'feature/x' },
       ['main', 'feature/x'],
       'main',
     );
     expect(result.ref).toBe('feature/x');
-    expect(result.subPath).toBe('catalog');
   });
 
-  it('keeps the URL subpath when an explicit ref overrides only the branch', () => {
-    const result = resolveLocator(
-      parsed('https://github.com/acme/skills/tree/main/skills/alpha'),
-      { ref: 'dev' },
-      ['main', 'dev'],
-      'main',
-    );
-    expect(result.ref).toBe('dev');
-    expect(result.subPath).toBe('skills/alpha');
-  });
-
-  it('accepts an explicit subpath without a tree URL', () => {
-    const result = resolveLocator(parsed('acme/skills'), { ref: 'v1.2.3', subPath: 'packages' }, ['v1.2.3'], 'main');
+  it('accepts an explicit ref without a tree URL', () => {
+    const result = resolveLocator(parsed('acme/skills'), { ref: 'v1.2.3' }, ['v1.2.3'], 'main');
     expect(result.ref).toBe('v1.2.3');
-    expect(result.subPath).toBe('packages');
-  });
-
-  it('rejects traversal in an explicit subpath', () => {
-    expect(() => resolveLocator(parsed('acme/skills'), { subPath: '../secret' }, [], 'main')).toThrow();
   });
 });
 

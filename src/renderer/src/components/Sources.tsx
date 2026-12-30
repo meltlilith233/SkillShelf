@@ -182,12 +182,6 @@ export function Sources() {
                             <GitBranch size={13} strokeWidth={1.8} aria-hidden="true" />
                             <span>{source.refLabel || '默认分支'}</span>
                           </span>
-                          {source.subPath ? (
-                            <span className="source-card__meta-item">
-                              <span className="meta-slash" aria-hidden="true">/</span>
-                              <code>{source.subPath}</code>
-                            </span>
-                          ) : null}
                           {commitShort ? (
                             <span className="source-card__meta-item">
                               <GitCommitHorizontal size={13} strokeWidth={1.8} aria-hidden="true" />

@@ -1,5 +1,4 @@
 import { AppError } from './errors';
-import { validateRepoRelativePath } from './paths';
 
 export interface ParsedGithubReference {
   owner: string;
@@ -14,7 +13,6 @@ export interface ParsedGithubReference {
 
 export interface LocatorOptions {
   ref?: string;
-  subPath?: string;
 }
 
 export interface ResolvedLocator {
@@ -23,7 +21,6 @@ export interface ResolvedLocator {
   /** Concrete branch/tag name (or `HEAD` for an unresolved detached default). */
   resolvedRef: string;
   refLabel: string;
-  subPath: string | null;
 }
 
 const OWNER_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
@@ -178,9 +175,10 @@ function startsWithSegments(value: string[], prefix: string[]): boolean {
 }
 
 /**
- * Resolve a reference plus optional explicit overrides into the concrete ref
- * and subpath used for scanning. For tree URLs, the longest remote branch/tag
- * matching the URL segments wins, so branch names containing `/` work.
+ * Resolve a reference plus an optional explicit override into the concrete ref.
+ * For tree URLs, the longest remote branch/tag matching the URL segments wins,
+ * so branch names containing `/` work; trailing directory segments are ignored
+ * because a source always scans the whole repository.
  */
 export function resolveLocator(
   parsed: ParsedGithubReference,
@@ -189,57 +187,27 @@ export function resolveLocator(
   headRef: string | null,
 ): ResolvedLocator {
   let explicitRef: string | null = options.ref?.trim() ? validateRefName(options.ref) : null;
-  const explicitSubRaw = options.subPath?.trim() ?? '';
-  let subPath: string | null = explicitSubRaw
-    ? validateRepoRelativePath(explicitSubRaw, { allowRoot: false })
-    : null;
-
   const tree = parsed.treeSegments;
-  if (tree) {
-    if (explicitRef === null) {
-      const sortedRefs = [...new Set(remoteRefs)].sort((a, b) => {
-        const depth = b.split('/').length - a.split('/').length;
-        return depth !== 0 ? depth : b.length - a.length;
-      });
-      let matched: { ref: string; rest: string[] } | null = null;
-      for (const candidate of sortedRefs) {
-        const parts = candidate.split('/');
-        if (startsWithSegments(tree, parts)) {
-          matched = { ref: candidate, rest: tree.slice(parts.length) };
-          break;
-        }
-      }
-      if (matched) {
-        explicitRef = validateRefName(matched.ref);
-        if (subPath === null && matched.rest.length > 0) {
-          subPath = validateRepoRelativePath(matched.rest.join('/'));
-        }
-      } else {
-        explicitRef = validateRefName(tree[0] ?? '');
-        if (subPath === null && tree.length > 1) {
-          subPath = validateRepoRelativePath(tree.slice(1).join('/'));
-        }
-      }
-    } else if (subPath === null) {
-      const refParts = explicitRef.split('/');
-      if (startsWithSegments(tree, refParts) && tree.length > refParts.length) {
-        subPath = validateRepoRelativePath(tree.slice(refParts.length).join('/'));
-      } else if (tree.length > 1) {
-        // A standard tree URL is /tree/<its-ref>/<subpath>. If the user
-        // overrode the ref, keep that URL's subpath.
-        subPath = validateRepoRelativePath(tree.slice(1).join('/'));
+  if (tree && explicitRef === null) {
+    const sortedRefs = [...new Set(remoteRefs)].sort((a, b) => {
+      const depth = b.split('/').length - a.split('/').length;
+      return depth !== 0 ? depth : b.length - a.length;
+    });
+    let matchedRef: string | null = null;
+    for (const candidate of sortedRefs) {
+      const parts = candidate.split('/');
+      if (startsWithSegments(tree, parts)) {
+        matchedRef = validateRefName(candidate);
+        break;
       }
     }
+    explicitRef = matchedRef ?? validateRefName(tree[0] ?? '');
   }
-
   if (explicitRef !== null) explicitRef = validateRefName(explicitRef);
-  if (subPath !== null) subPath = validateRepoRelativePath(subPath);
-
   const resolvedRef = explicitRef ?? headRef ?? 'HEAD';
   return {
     ref: explicitRef,
     resolvedRef,
     refLabel: resolvedRef,
-    subPath,
   };
 }
