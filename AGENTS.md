@@ -4,10 +4,10 @@ SkillShelf（技能书架）是 Electron 40 + React 19 + TypeScript strict 的�
 
 ## 地图
 
-- `src/shared/contracts.ts` — 跨进程类型、`Snapshot`、`IPC_CHANNELS`、`SkillshelfApi` 的唯一来源。改 IPC 从这里开始。
-- `src/core/service.ts` — 业务编排（扫描/校准、激活/撤销、来源、刷新、issue、工作区、设置）；`src/core/{adapters,git,github,upstream,skills,fs-ops,store,paths,errors}.ts`。
+- `src/shared/contracts.ts` — 跨进程类型、`Snapshot`、`IPC_CHANNELS`、`SkillshelfApi` 的唯一来源。改 IPC 从这里开始。`src/shared/skill-rules.ts` 是核心与界面共用的纯领域规则（副本回退、原位可见、读者影响面、书架成员、跨范围冲突）。
+- `src/core/service.ts` — 业务编排（扫描/校准、激活/撤销、来源、刷新、issue、工作区、设置）；`src/core/{adapters,git,github,upstream,skills,fs-ops,store,paths,errors}.ts`；`copy-model.ts`（副本分组键与主份）、`snapshot-view.ts`（读模型组装）、`relocation-sequence.ts`（目录迁移与回滚计划）、`compensation.ts`（链接变更补偿栈）。
 - `src/main/{index,ipc}.ts` — 窗口/托盘/调度、zod 校验 IPC、`openPath` 白名单；`src/preload/index.ts` — contextBridge。
-- `src/renderer/src/` — UI。`App.tsx` + `hooks/useRuntime` 持有视图状态；`lib/derive.ts` 是书签/矩阵/attention 的唯一派生；`components/`、`styles/`、`lib/`、`hooks/`。Render 里不出现 Node/文件系统逻辑。
+- `src/renderer/src/` — UI。`App.tsx` + `hooks/useSkillActions` 持有导航与技能操作流程；`hooks/useRuntime` 暴露运行时；`lib/derive.ts` 是书签/矩阵/attention 的唯一派生并复用 `skill-rules.ts`；`components/`、`styles/`、`lib/`、`hooks/`。Render 里不出现 Node/文件系统逻辑。
 - `tests/unit`、`tests/integration`、`tests/e2e`；夹具在 `tests/helpers/fixtures.ts` 与 `tests/e2e/helpers/app.ts`。
 - `scripts/{dev,generate-icons,verify-packaged,benchmark}.mjs`；`electron-builder.yml`；`docs/`、`README.md`、`CONTRIBUTING.md`。
 

@@ -44,7 +44,12 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 | 路径 | 职责 |
 | --- | --- |
 | `src/shared/contracts.ts` | 唯一跨进程契约：领域视图、请求/响应、`Snapshot`、`IPC_CHANNELS`、`SkillshelfApi`、常量与限制。 |
-| `src/core/service.ts` | 业务编排门面：初始化、扫描/校准、激活、撤销、来源、刷新、issue 处理、工作区/本地目录/自定义 Agent、回收站、设置与快照。 |
+| `src/shared/skill-rules.ts` | 核心与界面共用的纯规则：副本回退、主份读取、原位可见、原生读者影响面、范围书架成员与跨范围冲突。 |
+| `src/core/service.ts` | 业务编排门面：初始化、扫描/校准、激活、撤销、来源、刷新、issue 处理、工作区/本地目录/自定义 Agent、回收站、设置；组合下列领域与执行模块。 |
+| `src/core/copy-model.ts` | 副本事实规则：受管记录的分组键与主份选择。 |
+| `src/core/snapshot-view.ts` | 读模型组装：把技能声明、配置事实与有效状态转成 `Snapshot` 与 `SourceView`。 |
+| `src/core/relocation-sequence.ts` | 目录迁移计划的顺序执行、逆序回滚与失败描述。 |
+| `src/core/compensation.ts` | 变更补偿栈：按相反顺序撤回已完成的链接操作并聚合失败项。 |
 | `src/core/adapters.ts` | 内置与自定义 Agent 的根目录/优先级/物化/探测、`AgentView`、`isAgentTargetable`。 |
 | `src/core/skills.ts` | `SKILL.md` frontmatter 解析、调用策略提取、文件名/体积限制、Manifest 哈希与差异。 |
 | `src/core/github.ts` | GitHub 引用解析（`owner/repo`、URL、`/tree/<ref>[/…]`、SSH）、refs 树解析、ref 最长匹配；目录片段不截断来源范围。 |
@@ -57,7 +62,7 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 | `src/main/index.ts` | 单实例、窗口、托盘、菜单、后台调度、资源定位、隔离环境变量、快照广播。 |
 | `src/main/ipc.ts` | 所有 IPC channel 的 zod 校验与分发、目录选择、白名单 `openPath`、窗口控制。 |
 | `src/preload/index.ts` | `contextBridge.exposeInMainWorld('skillshelf', api)`；只暴露白名单方法。 |
-| `src/renderer/src/**` | React UI：`App`、`hooks/useRuntime`、`lib/derive` 与组件；不接触 Node/文件系统。 |
+| `src/renderer/src/**` | React UI：`App`、`hooks/useSkillActions`、`hooks/useRuntime`、`lib/derive` 与组件；不接触 Node/文件系统。 |
 
 `electron.vite.config.ts` 构建三个目标：main、preload 与 renderer；alias `@shared` / `@renderer` 由构建配置提供。主进程与 preload 的运行时依赖只有 `yaml`、`write-file-atomic`；`zod` 打进主进程 bundle，其余 UI 依赖打进 renderer bundle。
 
@@ -165,7 +170,7 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 
 ### 检查器与 UI 派生
 
-`src/renderer/src/lib/derive.ts` 是 UI 侧唯一派生层：书签状态、矩阵 cell、分组 issue 摘要、排序/格式化等都从这里输出；`shelfSkillsForScope` 决定各范围书架（该范围有激活记录，或至少一份副本仍原位留在该范围目录里）；`summarizeSkillEverywhere` 跨全部范围汇总单个技能的启用与需留意状态，供「全部」视图的筛选、分组统计与排序使用；`conflictingRelationsFor` 找出同一 `(技能 × Agent)` 在相对范围的关系，`activeScopesFor` / `skillScopeText` 由实际激活关系推导技能当前生效的范围。当前范围视图由 `App` 的 `scopeKey` 状态驱动（顶部单选，默认 `global`，「全部」页为常量 `ALL_SCOPE`），传给库存、命令面板与检查器；`ALL_SCOPE` 不是真实作用域，书签/矩阵/范围摘要一律不接收它。矩阵 cell 为每列一个范围分别计算 `getMatrixCellState`：自身关系按 `active / partial / warning / anomaly / blocked` 呈现；未启用但存在全局关系的工作区格为 `inherited / inherited-warning / anomaly` 且 `click: 'move'`；原位技能在所属范围命中的是某份原位副本时为 `native` + `click: 'convert-native'`（其余原生或受管副本为 `native-info`；`isInPlaceNative` 通过 `copies` 与 `matchedCopyPath` 判断）。工作区视图不渲染全局继承横幅，继承状态由书签与矩阵呈现。`nativeStopImpact` 计算停用某个 Agent 的原位可见会一起停用哪些共用同一目录的 Agent，`adoptEnableImpact` 计算纳入管理并启用时目标副本、目标是否也在直接读取以及会受影响的其他读取者（与后端的“其他副本/已有生效链接保留可见”规则一致），`readersForCopy` 列出直接读取某份副本的 Agent。`Inspector` 只渲染头部身份、当前状态、「需要留意」（仅当 `snapshot.issues` 中存在该技能的 open issue 时出现，只有刷新冲突显示操作按钮）、按作用域 × Agent 排列的生效范围矩阵（含可展开的「图例与说明」）以及默认收起的「位置与来源」（逐份列出全部副本目录、受管/原位与原位置、直接读取它们的 Agent，多份时显示固定说明；远端来源/版本与打开所在文件夹）；不渲染派生的冲突/遮蔽/阻塞卡片、冲突路径的 `openPath`、调用策略；界面中只有检查器以 `kind: 'skill'` 打开技能本体目录，其他页面按需以 `data`、`default-local`、`local-dir`、`workspace` 打开数据目录、默认本地目录、已配置本地目录与工作区。App 集中处理 `flowDialog` 三类确认：`adopt-stop`（停用原位可见）、`adopt-enable`（原位技能跨范围启用，一次调用后端完成纳入管理、目标启用与保留其他读取者链接；目标 Agent 已在旧范围启用时先提示停用旧范围）、`move`（跨范围移动，带 `replaceConflicts`）；确认框列出本体新旧路径、旧/新范围与影响面，结果 toast 提供撤销，失败在框内显示错误。
+`src/shared/skill-rules.ts` 是核心与界面共用的领域规则来源：副本回退（`skillCopies` / `primarySkillCopy`）、原位可见（`isInPlaceNative`）、原生读者影响面（`nativeStopImpact` / `adoptEnableImpact` / `readersForCopy`）、范围书架成员（`shelfSkillsForScope`）与跨范围冲突（`conflictingRelationsFor`）。核心服务使用同一组函数并传入 `pathKey` 保持平台路径比较语义；`src/renderer/src/lib/derive.ts` 直接复用并再导出这些规则，只负责书签状态、矩阵 cell、分组 issue 摘要、排序与格式化。`summarizeSkillEverywhere` 跨全部范围汇总单个技能的启用与需留意状态，供「全部」视图的筛选、分组统计与排序使用；`activeScopesFor` / `skillScopeText` 由实际激活关系推导技能当前生效的范围。当前范围视图由 `App` 的 `scopeKey` 状态驱动（顶部单选，默认 `global`，「全部」页为常量 `ALL_SCOPE`），传给库存、命令面板与检查器；`ALL_SCOPE` 不是真实作用域，书签/矩阵/范围摘要一律不接收它。矩阵 cell 为每列一个范围分别计算 `getMatrixCellState`：自身关系按 `active / partial / warning / anomaly / blocked` 呈现；未启用但存在全局关系的工作区格为 `inherited / inherited-warning / anomaly` 且 `click: 'move'`；原位技能在所属范围命中的是某份原位副本时为 `native` + `click: 'convert-native'`（其余原生或受管副本为 `native-info`；`isInPlaceNative` 通过 `copies` 与 `matchedCopyPath` 判断）。工作区视图不渲染全局继承横幅，继承状态由书签与矩阵呈现。`nativeStopImpact` 计算停用某个 Agent 的原位可见会一起停用哪些共用同一目录的 Agent，`adoptEnableImpact` 计算纳入管理并启用时目标副本、目标是否也在直接读取以及会受影响的其他读取者（与后端的“其他副本/已有生效链接保留可见”规则一致），`readersForCopy` 列出直接读取某份副本的 Agent。`Inspector` 只渲染头部身份、当前状态、「需要留意」（仅当 `snapshot.issues` 中存在该技能的 open issue 时出现，只有刷新冲突显示操作按钮）、按作用域 × Agent 排列的生效范围矩阵（含可展开的「图例与说明」）以及默认收起的「位置与来源」（逐份列出全部副本目录、受管/原位与原位置、直接读取它们的 Agent，多份时显示固定说明；远端来源/版本与打开所在文件夹）；不渲染派生的冲突/遮蔽/阻塞卡片、冲突路径的 `openPath`、调用策略；界面中只有检查器以 `kind: 'skill'` 打开技能本体目录，其他页面按需以 `data`、`default-local`、`local-dir`、`workspace` 打开数据目录、默认本地目录、已配置本地目录与工作区。`hooks/useSkillActions` 集中持有 `flowDialog` 三类确认、启停/纳入/移除/撤销的待处理标记与 toast：`adopt-stop`（停用原位可见）、`adopt-enable`（原位技能跨范围启用，一次调用后端完成纳入管理、目标启用与保留其他读取者链接；目标 Agent 已在旧范围启用时先提示停用旧范围）、`move`（跨范围移动，带 `replaceConflicts`）；确认框列出本体新旧路径、旧/新范围与影响面，结果 toast 提供撤销，失败在框内显示错误。
 
 ## 6. 远端来源与刷新状态机
 
@@ -260,9 +265,9 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 
 ## 11. Renderer 架构
 
-- **入口**：`src/renderer/src/main.tsx` → `App.tsx`。`App` 负责 bootstrap、订阅 `onSnapshot`、全局快捷键（`Ctrl/Cmd+K`、`/`、`Esc`）、主题乐观切换、toast 与撤销、响应式 Inspector、模态状态。`RuntimeContext` 只向组件暴露快照、视图状态与命令式回调。
+- **入口**：`src/renderer/src/main.tsx` → `App.tsx`。`App` 负责 bootstrap、订阅 `onSnapshot`、全局快捷键（`Ctrl/Cmd+K`、`/`、`Esc`）、主题乐观切换、响应式 Inspector 与模态状态；`hooks/useSkillActions` 负责技能操作流程、确认框状态、待处理标记、toast 与撤销。`RuntimeContext` 只向组件暴露快照、视图状态与命令式回调。
 - **视图**：`Inventory`（搜索/筛选、顶部单选范围视图、全局与工作区统一按「来源 / 本地」分组、仅归属当前范围的技能可勾选或移除、分组级选择与批量操作栏、书签列、虚拟化）、`Inspector`（头部身份、当前状态、仅在该技能有持久化 open issue 时出现的「需要留意」列表、按作用域列分别操作的生效范围矩阵与可展开的图例说明、默认收起的「位置与来源」）、`Sources`（来源卡片、可展开的完整仓库目录 `SourceCatalogBrowser` 与补录、刷新、移除确认、来源预览入口）、`RecycleBin`（左侧导航独立视图：回收站卡片列出原位置、回收站目录、归属与移除时间，支持恢复、彻底删除与清空，破坏性操作走 `ConfirmDialog`）、`Settings`（外观、后台、本地发现、Agent 注册表、关于）。
-- **派生**：`lib/derive.ts` 输出书签/矩阵/派生注意力/issue action 标签等；`lib/labels.ts` 是中文标签唯一来源；`lib/api.ts` 解包 `IpcResult` 并将错误映射为可操作提示；`lib/toast.ts` 聚合刷新结果。
+- **派生**：`lib/derive.ts` 输出书签/矩阵/派生注意力/issue action 标签等，并复用 `src/shared/skill-rules.ts` 的副本与影响面规则；`lib/labels.ts` 是中文标签唯一来源；`lib/api.ts` 解包 `IpcResult` 并将错误映射为可操作提示；`lib/toast.ts` 聚合刷新结果。
 - **直接操作**：书签与矩阵格点击按状态调用 `setActivation`、`adoptSkill` 或打开对应确认框并返回新快照；不预判成功，toast 与状态都来自返回结果/快照；`on` 仅在经过回读且有效状态支持时显示；异常/阻塞点击显示说明或打开检查器，不假启用。
 - **无障碍**：所有 dialog 有 Title/Description；命令面板用 cmdk；焦点可见；`aria-pressed/current/expanded/selected`；键盘可完成搜索、命令、对话框与矩阵；`prefers-reduced-motion` 关闭过渡；标题与语义色并用（不单靠颜色）；主要文本对比度经检查 ≥ WCAG AA。
 - **响应式**：1250px 断点决定 Inspector dock 或 drawer；窗口最小宽度 1040。`useThemeSetting` 处理 `system` 媒体查询，并把 `data-theme` 写到 `<html>`。
@@ -279,8 +284,8 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 
 ## 13. 测试与验证
 
-- **单元**：`tests/unit/github.test.ts`（引用解析、refs 最长匹配、校验）、`tests/unit/skills.test.ts`（frontmatter、限制、Manifest、路径安全）、`tests/unit/paths.test.ts`、`tests/unit/native-cell.test.ts`（原位副本在所属范围的矩阵格为 `convert-native`、继承全局格为 `move`、受管副本为 `native-info`）、`tests/unit/native-stop.test.ts`（停用原位可见时一起停用的 Agent 名单、原位跨范围启用的影响面与副本读者）与 `tests/unit/scope-shelf.test.ts`（范围书架只收该范围有激活记录或至少一份副本仍原位留在该范围目录里的技能、跨范围摘要）。
-- **集成**：`tests/integration/local-activation.test.ts` 用临时 home/Agent 目录验证发现、adoption、启停、undo、继承/遮蔽、工作区/自定义 Agent、本地目录与移除；`tests/integration/workspace-skills.test.ts` 覆盖工作区归属、同名多份目录、原位纳入管理与移除保留；`tests/integration/multi-copy.test.ts` 覆盖分副本停用与接回、共享目录一起停用与回执、全局共享根停用/撤销、多目录移除与整组恢复；`tests/integration/multi-scope.test.ts` 覆盖多范围独立、同 Agent 冲突拒绝与 `replaceConflicts` 一步迁移及撤销、原位技能跨范围先纳入管理、批量冲突/跨范围跳过回执、原位技能纳入并启用时保留其他读取者及整步回滚与撤销，以及跨范围移动的新范围失败时恢复旧范围或报告实际状态并可重新启用旧范围；`tests/integration/unified-scope.test.ts`、`source-catalog-batch.test.ts` 与 `recycle-bin.test.ts` 覆盖统一书架、来源目录/批量操作、本地技能进回收站、恢复原位置与受管记录、占用/工作区移除拒绝、彻底删除/清空、回收站外路径与链接逃逸拒绝；`tests/integration/remote-refresh.test.ts` 用真实 `git` 的本地仓库夹具验证预览、安装、刷新、drift/conflict、缓存回退、无效更新、上游移除、拉取失败与移除保护。测试不得接触真实用户目录。
+- **单元**：`tests/unit/github.test.ts`（引用解析、refs 最长匹配、校验）、`tests/unit/skills.test.ts`（frontmatter、限制、Manifest、路径安全）、`tests/unit/paths.test.ts`、`tests/unit/skill-rules.test.ts`（共享副本回退、原生读者影响面、冲突与书架成员规则）、`tests/unit/native-cell.test.ts`（原位副本在所属范围的矩阵格为 `convert-native`、继承全局格为 `move`、受管副本为 `native-info`）、`tests/unit/native-stop.test.ts`（停用原位可见时一起停用的 Agent 名单、原位跨范围启用的影响面与副本读者）与 `tests/unit/scope-shelf.test.ts`（范围书架只收该范围有激活记录或至少一份副本仍原位留在该范围目录里的技能、跨范围摘要）。
+- **集成**：`tests/integration/local-activation.test.ts` 用临时 home/Agent 目录验证发现、adoption、启停、undo、继承/遮蔽、工作区/自定义 Agent、本地目录与移除；`tests/integration/workspace-skills.test.ts` 覆盖工作区归属、同名多份目录、原位纳入管理与移除保留；`tests/integration/multi-copy.test.ts` 覆盖分副本停用与接回、共享目录一起停用与回执、全局共享根停用/撤销、多目录移除与整组恢复；`tests/integration/multi-scope.test.ts` 覆盖多范围独立、同 Agent 冲突拒绝与 `replaceConflicts` 一步迁移及撤销、原位技能跨范围先纳入管理、批量冲突/跨范围跳过回执、原位技能纳入并启用时保留其他读取者及整步回滚与撤销，以及跨范围移动的新范围失败时恢复旧范围或报告实际状态并可重新启用旧范围；`tests/integration/unified-scope.test.ts`、`source-catalog-batch.test.ts` 与 `recycle-bin.test.ts` 覆盖统一书架、来源目录/批量操作、本地技能进回收站、恢复原位置与受管记录、占用/工作区移除拒绝、彻底删除/清空、回收站外路径与链接逃逸拒绝；`tests/integration/remote-refresh.test.ts` 用真实 `git` 的本地仓库夹具验证预览、安装、刷新、drift/conflict、缓存回退、无效更新、上游移除、拉取失败与移除保护；`tests/integration/characterization.test.ts` 固定重复扫描的库存与落盘稳定性、配置结构及重启后撤销失效。测试不得接触真实用户目录。
 - **E2E**：`tests/e2e/*.spec.ts` 通过 Playwright `_electron` 启动真实 Electron、隔离环境、真实链接与 Git 夹具：`smoke`（首屏/启停/撤销/检查器、本地技能移除进回收站/恢复/彻底删除、原位技能跨范围纳入）、`catalog-flow`（完整来源目录补录、按来源分组库存与批量启停/移除）、`scope-flow`（顶部范围视图、工作区启用全局技能后的书架呈现与确认纳入、继承书签迁移与撤销、矩阵按范围独立启停、`adopt-stop` 与原位跨范围 `adopt-enable` 的影响面、保留其他读取者链接及撤销、跨范围移动恢复成功提示与失败后的实际状态及手动重试、技能在全局与工作区分别启用时同时出现在两个书架）、`all-view`（未启用的技能只出现在「全部」页、行内无书签、在检查器矩阵里启用）、`agent-registry`（设置页 Agent 注册表默认单行折叠、按需展开说明与验证级别、生效时机、根目录或自定义目录，未探测提示，共用物化方式只在页脚说明一次，并覆盖添加自定义 Agent）、`settings-flow`（主题持久化、本地发现目录与自定义 Agent 闭环）、`interaction-flow`（键盘搜索、命令面板、窄窗检查器抽屉与 Esc）、`window-tray`（窗口控制与关闭到托盘偏好）、`desktop-flow`（工作区书架、全部视图与全技能选择器、纳入管理与回收站移除）、`remote-flow`（远端预览、安装、刷新、冲突、漂移保护与移除）、`large-shelf`（500 技能虚拟化、滚动、搜索与启停）、`adopt-upstream`（采用上游前弹确认框，取消保留本地改动，确认后覆盖并关闭 issue）。
 - **打包冒烟**：`scripts/verify-packaged.mjs` 对 `release/win-unpacked/SkillShelf.exe` 或已安装的 `SkillShelf.exe` 运行隔离沙箱校验（`app.isPackaged`、首屏、真实链接、关闭到托盘）。
 - **性能**：`scripts/benchmark.mjs` 用 500 技能/5 Agent 沙箱测启动与搜索；不进入 `npm run verify`，手动运行 `npm run benchmark`。
@@ -304,7 +309,7 @@ SkillShelf 是单用户、本地优先的独立桌面应用。所有真实状态
 
 ## 15. 已知架构约束
 
-- `src/core/service.ts` 仍然是较大的编排文件；它被 in-process 队列与真实文件系统副作用主导，当前不做进一步拆分以避免改变已验证的事务边界。
+- `src/core/service.ts` 仍是较大的编排文件，由 in-process 队列与真实文件系统副作用主导；副本规则、读模型组装、目录迁移计划与补偿栈已拆为独立模块，后续拆分应继续沿用例边界进行并保持既有事务语义。
 - 没有数据库；`config.json` 是唯一持久状态。规模上限按 500 技能设计，不是为万级库存或高并发设计。
 - 刷新和本地扫描是协作式的：外部改动依赖周期扫描（8s）或 focus/refresh 被发现；不是 OS 级实时文件监听。
 - `local-retained` 没有回到上游的状态迁移（见 README / 需求已知限制）；数据模型里已有 `localOverride`，后续可在 UI/契约层增加显式恢复动作，但不要把它伪装成自动更新。

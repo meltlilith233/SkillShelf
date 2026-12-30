@@ -54,21 +54,25 @@ import type {
   ResolveIssueRequest,
   RestoreTrashEntryRequest,
   DeleteTrashEntryRequest,
-  SettingsView,
   SkillCopyView,
   SkillStatus,
   SkillView,
   Snapshot,
   SourceCandidate,
-  SourceCatalogSkill,
   SourcePreview,
   SourcePreviewRequest,
-  SourceView,
   StoppedAgentView,
-  TrashEntryView,
   UpdateSettingsRequest,
-  Workspace,
 } from '@shared/contracts';
+import {
+  adoptEnableImpact,
+  conflictingRelations,
+  isRelationActive as relationIsActive,
+  isScopeActuallyActive as scopeIsActuallyActive,
+  nativeStopImpact,
+  primarySkillCopy,
+  skillCopies,
+} from '@shared/skill-rules';
 import {
   MAX_REFRESH_INTERVAL_MINUTES,
   MIN_REFRESH_INTERVAL_MINUTES,
@@ -84,6 +88,8 @@ import {
   type AgentRuntime,
   type RootRuntime,
 } from './adapters';
+import { CompensationStack } from './compensation';
+import { copyRecordRowId, selectPrimaryCopy } from './copy-model';
 import { AppError, errorMessage } from './errors';
 import {
   classifyLinkTarget,
@@ -92,11 +98,12 @@ import {
   pathExists,
   publishNewSkillHome,
   publishSkillHome,
-  relocateSkillHome,
   removeDirectoryLink,
   removeManagedHome,
   type UpstreamWriteFile,
 } from './fs-ops';
+import { applyRelocationPlan, rollbackRelocationPlan, type RelocationStep } from './relocation-sequence';
+import { buildSnapshotView, dateSortDesc } from './snapshot-view';
 import { GitClient, type GitTreeEntry } from './git';
 import {
   parseGithubReference,
@@ -294,10 +301,6 @@ function jsonEqual(left: unknown, right: unknown): boolean {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
-function dateSortDesc(left: string | undefined, right: string | undefined): number {
-  return (right ?? '').localeCompare(left ?? '');
-}
-
 export class SkillshelfService {
   homeDir: string;
   dataDir: string;
@@ -442,19 +445,10 @@ export class SkillshelfService {
    * that did not happen.
    */
   private async rollbackRelocations(
-    moves: Array<{ sourceDir: string; targetDir: string }>,
+    moves: RelocationStep[],
   ): Promise<string[]> {
-    const failures: string[] = [];
-    for (const move of [...moves].reverse()) {
-      try {
-        await relocateSkillHome(move);
-      } catch (error) {
-        failures.push(
-          `${this.display(move.sourceDir)} 无法移到 ${this.display(move.targetDir)}（${errorMessage(error)}）`,
-        );
-      }
-    }
-    return failures;
+    const forward = moves.map((move) => ({ sourceDir: move.targetDir, targetDir: move.sourceDir }));
+    return rollbackRelocationPlan(forward, (step) => `${this.display(step.targetDir)} 无法移到 ${this.display(step.sourceDir)}`);
   }
 
   /** Readable, collision-free managed directory for an extra copy of a skill. */
@@ -513,10 +507,7 @@ export class SkillshelfService {
    */
   private normalizeClaimCopies(claim: Claim): void {
     if (claim.copies.length === 0) return;
-    const primary =
-      claim.copies.find((copy) => copy.recordId === claim.id) ??
-      claim.copies.find((copy) => !copy.managed) ??
-      claim.copies[0]!;
+    const primary = selectPrimaryCopy(claim.copies, claim.id) ?? claim.copies[0]!;
     claim.copies = [primary, ...claim.copies.filter((copy) => copy !== primary)];
     claim.homePath = primary.homePath;
     claim.homeRealPath = primary.homeRealPath;
@@ -524,17 +515,6 @@ export class SkillshelfService {
     claim.definition = primary.definition;
     claim.updatedAt = primary.updatedAt;
     claim.managed = Boolean(claim.remote) || primary.managed;
-  }
-
-  private copyView(copy: ClaimCopy): SkillCopyView {
-    return {
-      path: copy.homePath,
-      displayPath: this.display(copy.homePath),
-      managed: copy.managed,
-      ...(copy.originPath
-        ? { originPath: copy.originPath, originDisplayPath: this.display(copy.originPath) }
-        : {}),
-    };
   }
 
   /**
@@ -545,20 +525,10 @@ export class SkillshelfService {
     const map = new Map<string, string>();
     for (const record of this.state.managedWorkspaceSkills) {
       const key = `${record.ownerScope}\u0000${record.name}`;
-      const rowId = record.skillId ?? record.id;
+      const rowId = copyRecordRowId(record);
       if (!map.has(key)) map.set(key, rowId);
     }
     return map;
-  }
-
-  private workspaceDisplay(workspace: WorkspaceRecord): Workspace {
-    return {
-      id: workspace.id,
-      name: workspace.name,
-      path: workspace.path,
-      displayPath: this.display(workspace.path),
-      createdAt: workspace.createdAt,
-    };
   }
 
   private emitSnapshot(snapshot: Snapshot): void {
@@ -1363,14 +1333,14 @@ export class SkillshelfService {
         continue;
       }
       const definition = inspection.definition;
-      const rowId = localRecord.skillId ?? localRecord.id;
+      const rowId = copyRecordRowId(localRecord);
       const existing = claims.get(definition.name);
       if (existing) {
         if (existing.origin === 'remote') {
           continue;
         }
         if (existing.copies.some((copy) => samePath(copy.homeRealPath, real))) continue;
-        const rowKey = localRecord.skillId ?? localRecord.id;
+        const rowKey = copyRecordRowId(localRecord);
         if (existing.id === rowKey || claimsById.get(rowKey) === existing) {
           this.addClaimCopy(
             existing,
@@ -1653,7 +1623,7 @@ export class SkillshelfService {
         );
         continue;
       }
-      const rowId = record.skillId ?? record.id;
+      const rowId = copyRecordRowId(record);
       const claim: Claim = {
         id: rowId,
         name: definition.name,
@@ -2010,130 +1980,21 @@ export class SkillshelfService {
     }
     this.pendingStateDirty = false;
 
-    const skillViews: SkillView[] = [...claimsById.values()]
-      .map((claim) => {
-        const source = claim.remote?.source;
-        const remoteInfo = claim.remote
-          ? {
-              sourceId: claim.remote.record.sourceId,
-              label: source?.label ?? claim.remote.record.sourceId,
-              refLabel: source?.resolvedRef ?? '默认分支',
-              pathInSource: claim.remote.record.pathInSource,
-              commit: claim.remote.record.appliedCommit,
-              commitShort: shortCommit(claim.remote.record.appliedCommit),
-            }
-          : undefined;
-        const managedPath =
-          claim.ownerScope !== SCOPE_GLOBAL
-            ? this.managedWorkspaceHomePath(claim.ownerScope, claim.name)
-            : undefined;
-        const managed = Boolean(claim.managed || claim.remote);
-        return {
-          id: claim.id,
-          name: claim.name,
-          description: claim.description,
-          origin: claim.origin,
-          ownerScope: claim.ownerScope,
-          placement: managed ? 'managed' : 'in-place',
-          homePath: claim.homePath,
-          homeDisplayPath: this.display(claim.homePath),
-          ...(managedPath
-            ? {
-                managedHomePath: managedPath,
-                managedHomeDisplayPath: this.display(managedPath),
-              }
-            : {}),
-          ...(remoteInfo ? { remote: remoteInfo } : {}),
-          status: claim.status,
-          statusLabel: claim.statusLabel,
-          ...(claim.statusDetail ? { statusDetail: claim.statusDetail } : {}),
-          updatedAt: claim.updatedAt,
-          invocation: claim.definition.invocation,
-          copies: claim.copies.map((copy) => this.copyView(copy)),
-          } satisfies SkillView;
-      })
-      .sort((a, b) => a.name.localeCompare(b.name, 'zh-Hans-CN', { numeric: true, sensitivity: 'base' }));
-
-    const sourceViews: SourceView[] = this.state.sources.map((source) => {
-      const installed = this.state.remoteSkills.filter((skill) => skill.sourceId === source.id);
-      const commit = source.lastCommit;
-      return {
-        id: source.id,
-        label: source.label,
-        repoUrl: source.repoUrl,
-        refLabel: source.resolvedRef || source.ref || '默认分支',
-        resolvedRef: source.resolvedRef,
-        ...(commit ? { lastCommit: commit, lastCommitShort: shortCommit(commit) } : {}),
-        installedSkillNames: installed.map((skill) => skill.name),
-        skills: this.sourceCatalogView(source),
-        ...(source.lastCheckedAt ? { lastCheckedAt: source.lastCheckedAt } : {}),
-        ...(source.lastRefreshedAt ? { lastRefreshedAt: source.lastRefreshedAt } : {}),
-        lastStatus: source.lastStatus,
-        ...(source.lastError ? { lastError: source.lastError } : {}),
-      };
-    });
-
-    const severityRank: Record<IssueSeverity, number> = { error: 0, warning: 1, info: 2 };
-    const sortedIssues = [...this.state.issues].sort((a, b) => {
-      if (a.status !== b.status) return a.status === 'open' ? -1 : 1;
-      if (a.status === 'open') {
-        const rank = severityRank[a.severity] - severityRank[b.severity];
-        if (rank !== 0) return rank;
-        return dateSortDesc(a.updatedAt, b.updatedAt);
-      }
-      return dateSortDesc(a.resolvedAt ?? a.updatedAt, b.resolvedAt ?? b.updatedAt);
-    });
     const localDirs = await this.localDirViews();
-    const trash: TrashEntryView[] = this.state.trash
-      .map((entry) => {
-        const workspace = this.state.workspaces.find((item) => item.id === entry.ownerScope);
-        return {
-          id: entry.id,
-          skillId: entry.skillId,
-          name: entry.name,
-          description: entry.description,
-          ownerScope: entry.ownerScope,
-          ownerScopeLabel:
-            entry.ownerScope === SCOPE_GLOBAL ? '全局' : (workspace?.name ?? '已移除的工作区'),
-          originalHomePath: entry.originalHomePath,
-          originalHomeDisplayPath: this.display(entry.originalHomePath),
-          trashPath: entry.trashPath,
-          trashDisplayPath: this.display(entry.trashPath),
-          removedAt: entry.removedAt,
-          ...(entry.extraCopies && entry.extraCopies.length > 0
-            ? {
-                extraCopies: entry.extraCopies.map((copy) => ({
-                  originalHomePath: copy.originalHomePath,
-                  originalHomeDisplayPath: this.display(copy.originalHomePath),
-                  trashPath: copy.trashPath,
-                  trashDisplayPath: this.display(copy.trashPath),
-                })),
-              }
-            : {}),
-        };
-      })
-      .sort((a, b) => dateSortDesc(a.removedAt, b.removedAt) || a.name.localeCompare(b.name));
-    const settings: SettingsView = {
-      refreshIntervalMinutes: this.state.settings.refreshIntervalMinutes,
-      closeToTray: this.state.settings.closeToTray,
-      theme: this.state.settings.theme,
-    };
-
-    const snapshot: Snapshot = {
+    const snapshot = buildSnapshotView({
       revision: this.revision,
       scannedAt: nowIso,
-      skills: skillViews,
-      workspaces: workspaces.map((workspace) => this.workspaceDisplay(workspace)),
+      claims: [...claimsById.values()],
+      state: this.state,
+      workspaces,
       agents: adapters.map(toAgentView),
       activations: activationViews,
       effective,
-      sources: sourceViews,
-      settings,
       localDirs,
-      trash,
-      issues: sortedIssues,
-      ...(this.state.lastRefreshAt ? { lastRefreshAt: this.state.lastRefreshAt } : {}),
-    };
+      existingSkills: this.snapshot?.skills ?? [],
+      display: (input) => this.display(input),
+      managedWorkspaceHomePath: (workspaceId, name) => this.managedWorkspaceHomePath(workspaceId, name),
+    });
     const fingerprint = JSON.stringify({ ...snapshot, scannedAt: '', revision: 0 });
     const changed = fingerprint !== this.lastFingerprint;
     if (changed) {
@@ -2189,7 +2050,7 @@ export class SkillshelfService {
   }
 
   private skillHomePaths(skill: SkillView): string[] {
-    return skill.copies.length > 0 ? skill.copies.map((copy) => copy.path) : [skill.homePath];
+    return skillCopies(skill).map((copy) => copy.path);
   }
 
   /**
@@ -2197,10 +2058,7 @@ export class SkillshelfService {
    * lives in) one of this Agent's roots for the scope, else the primary copy.
    */
   private targetCopyForEnable(skill: SkillView, agent: AgentRuntime, scopeKey: string): SkillCopyView {
-    const copies: SkillCopyView[] =
-      skill.copies.length > 0
-        ? skill.copies
-        : [{ path: skill.homePath, displayPath: skill.homeDisplayPath, managed: skill.placement === 'managed' }];
+    const copies = skillCopies(skill);
     for (const root of getRootsForContext(agent, scopeKey, this.state.workspaces)) {
       const target = path.join(root.rootPath, skill.name);
       const match = copies.find(
@@ -2457,12 +2315,7 @@ export class SkillshelfService {
 
   /** Relations of the same (skill × Agent) that would conflict with enabling in `scopeKey`. */
   private conflictRecordsFor(skillId: string, agentId: string, scopeKey: string): ActivationRecord[] {
-    return this.state.activations.filter(
-      (record) =>
-        record.skillId === skillId &&
-        record.agentId === agentId &&
-        (scopeKey === SCOPE_GLOBAL ? record.scopeKey !== SCOPE_GLOBAL : record.scopeKey === SCOPE_GLOBAL),
-    );
+    return conflictingRelations(this.state.activations, skillId, agentId, scopeKey);
   }
 
   private async restoreRelationsDetailed(
@@ -2483,18 +2336,11 @@ export class SkillshelfService {
   }
 
   private isRelationActive(snapshot: Snapshot, skillId: string, agentId: string, scopeKey: string): boolean {
-    return snapshot.activations.some(
-      (item) =>
-        item.skillId === skillId &&
-        item.agentId === agentId &&
-        item.scopeKey === scopeKey &&
-        item.status === 'active',
-    );
+    return relationIsActive(snapshot, skillId, agentId, scopeKey);
   }
 
   private isScopeActuallyActive(snapshot: Snapshot, skillId: string, agentId: string, scopeKey: string): boolean {
-    const cell = snapshot.effective[skillId]?.[agentId]?.[scopeKey];
-    return Boolean(cell?.visible && cell.status === 'available');
+    return scopeIsActuallyActive(snapshot, skillId, agentId, scopeKey);
   }
 
   private async setActivationInternal(
@@ -2855,43 +2701,9 @@ export class SkillshelfService {
   private affectedOtherReadersForAdopt(
     snapshot: Snapshot,
     skill: SkillView,
-    movedCopy: SkillCopyView,
     excludeAgentId: string,
   ): string[] {
-    const result: string[] = [];
-    for (const agent of this.adapters) {
-      if (agent.id === excludeAgentId) continue;
-      const cell = snapshot.effective[skill.id]?.[agent.id]?.[skill.ownerScope];
-      if (!cell?.visible || cell.via !== 'native') continue;
-      const nativePaths = new Set<string>();
-      for (const presence of cell.presences) {
-        if (presence.kind === 'native' && presence.matchesHome && presence.matchedCopyPath) {
-          nativePaths.add(presence.matchedCopyPath);
-        }
-      }
-      if (cell.winner?.kind === 'native' && cell.winner.matchedCopyPath) {
-        nativePaths.add(cell.winner.matchedCopyPath);
-      }
-      if (nativePaths.size === 0) continue;
-      if (
-        ![...nativePaths].every(
-          (item) =>
-            samePath(item, movedCopy.path) ||
-            Boolean(movedCopy.originPath && samePath(item, movedCopy.originPath)),
-        )
-      ) {
-        continue;
-      }
-      const hasExistingLink = snapshot.activations.some(
-        (relation) =>
-          relation.skillId === skill.id &&
-          relation.agentId === agent.id &&
-          (relation.status === 'active' || relation.status === 'partial'),
-      );
-      if (hasExistingLink) continue;
-      result.push(agent.id);
-    }
-    return result;
+    return adoptEnableImpact(snapshot, skill, excludeAgentId, pathKey).otherReaders.map((agent) => agent.id);
   }
 
   private async adoptAndEnableCore(skillId: string, enable: AdoptEnableOptions): Promise<AdoptSkillResult> {
@@ -2915,12 +2727,7 @@ export class SkillshelfService {
     if (!isAgentTargetable(targetAgent)) {
       throw new AppError('VALIDATION', `尚未探测到 ${targetAgent.name} 的根目录，无法作为目标使用。`);
     }
-    const primaryCopy: SkillCopyView =
-      skill.copies[0] ?? {
-        path: skill.homePath,
-        displayPath: skill.homeDisplayPath,
-        managed: skill.placement === 'managed',
-      };
+    const primaryCopy = primarySkillCopy(skill);
     if (primaryCopy.managed) {
       throw new AppError('CONFLICT', '技能已经在管理中，请刷新后直接启用。');
     }
@@ -2935,7 +2742,6 @@ export class SkillshelfService {
     const affectedOtherIds = this.affectedOtherReadersForAdopt(
       snapshotBefore,
       skill,
-      primaryCopy,
       targetAgent.id,
     );
     const retainedReaderIds = [...affectedOtherIds];
@@ -2951,13 +2757,26 @@ export class SkillshelfService {
       throw new AppError('CONFLICT', '纳入管理后没有找到该技能，请刷新后重试。');
     }
 
-    const touched: Array<{ agentId: string; scopeKey: string }> = [];
+    const activations = new CompensationStack<{ agentId: string; scopeKey: string }>();
+    const trackActivation = (agentId: string, scopeKey: string): void => {
+      activations.defer({ agentId, scopeKey }, async () => {
+        let failure: unknown;
+        try {
+          const touchedAgent = findAdapter(this.adapters, agentId);
+          if (touchedAgent) await this.disableRelation(managedSkill, touchedAgent, scopeKey);
+        } catch (rollbackError) {
+          failure = rollbackError;
+        }
+        this.resolveIssueByKey(activationIssueKey(skill.id, agentId, scopeKey), isoNow(this.now));
+        if (failure !== undefined) throw failure;
+      });
+    };
     let failureMessage = '';
     let failedBlocked = false;
     let finalSnapshot: Snapshot | undefined;
     try {
       const targetResult = await this.enableRelation(managedSkill, targetAgent, targetScope);
-      touched.push({ agentId: targetAgent.id, scopeKey: targetScope });
+      trackActivation(targetAgent.id, targetScope);
       if (targetResult.blockedMessage) {
         failedBlocked = true;
         throw new AppError('CONFLICT', targetResult.blockedMessage);
@@ -2966,7 +2785,7 @@ export class SkillshelfService {
         const reader = findAdapter(this.adapters, readerId);
         if (!reader) throw new AppError('NOT_FOUND', `找不到 Agent ${readerId}。`);
         const result = await this.enableRelation(managedSkill, reader, ownerScope);
-        touched.push({ agentId: reader.id, scopeKey: ownerScope });
+        trackActivation(reader.id, ownerScope);
         if (result.blockedMessage) {
           failedBlocked = true;
           throw new AppError('CONFLICT', `${reader.name}：${result.blockedMessage}`);
@@ -2993,18 +2812,10 @@ export class SkillshelfService {
       finalSnapshot = snapshot;
     } catch (error) {
       if (!failureMessage) failureMessage = errorMessage(error);
-      const rollbackIssues: string[] = [];
-      for (const item of [...touched].reverse()) {
-        const touchedAgent = findAdapter(this.adapters, item.agentId);
-        try {
-          if (touchedAgent) await this.disableRelation(managedSkill, touchedAgent, item.scopeKey);
-        } catch (rollbackError) {
-          rollbackIssues.push(
-            `${this.agentName(item.agentId)} · ${this.scopeLabel(item.scopeKey)}：${errorMessage(rollbackError)}`,
-          );
-        }
-        this.resolveIssueByKey(activationIssueKey(skill.id, item.agentId, item.scopeKey), isoNow(this.now));
-      }
+      const rollbackIssues = await activations.rollback(
+        (item, rollbackError) =>
+          `${this.agentName(item.agentId)} · ${this.scopeLabel(item.scopeKey)}：${errorMessage(rollbackError)}`,
+      );
       const entry = this.nativeUndoEntries.get(adoptionToken);
       this.nativeUndoEntries.delete(adoptionToken);
       if (entry) {
@@ -3104,10 +2915,7 @@ export class SkillshelfService {
     if (ownerScope !== SCOPE_GLOBAL && !this.state.workspaces.some((workspace) => workspace.id === ownerScope)) {
       throw new AppError('NOT_FOUND', '技能所属工作区不存在，无法纳入管理。');
     }
-    const copyViews: SkillCopyView[] =
-      skill.copies.length > 0
-        ? skill.copies
-        : [{ path: skill.homePath, displayPath: skill.homeDisplayPath, managed: skill.placement === 'managed' }];
+    const copyViews = skillCopies(skill);
     const inPlaceViews = copyViews.filter((copy) => !copy.managed);
     if (inPlaceViews.length === 0) {
       return {
@@ -3137,42 +2945,18 @@ export class SkillshelfService {
       if (!cell || !cell.visible || cell.status !== 'available' || cell.via !== 'native') {
         throw new AppError('CONFLICT', '该技能现在不是原位可见，可能已被改动；请重新检查后再试。');
       }
-      const nativePaths = new Set<string>();
-      for (const presence of cell.presences) {
-        if (presence.kind === 'native' && presence.matchesHome && presence.matchedCopyPath) {
-          nativePaths.add(presence.matchedCopyPath);
-        }
-      }
-      if (cell.winner?.matchedCopyPath) nativePaths.add(cell.winner.matchedCopyPath);
-      chosenCopies = inPlaceViews.filter((copy) => [...nativePaths].some((item) => samePath(item, copy.path)));
+      const stopImpact = nativeStopImpact(
+        snapshotBefore,
+        { ...skill, copies: copyViews },
+        agent.id,
+        ownerScope,
+        pathKey,
+      );
+      chosenCopies = stopImpact.copies;
       if (chosenCopies.length === 0) {
         throw new AppError('CONFLICT', '该 Agent 现在不是原位可见，可能已被改动；请重新检查后再试。');
       }
-
-      // Agents that lose native visibility: the clicked one, plus any other
-      // Agent whose only direct access is one of the directories being moved
-      // and that has no active projection keeping it enabled.
-      stoppedAgentIds.push(agent.id);
-      const adoptedPaths = chosenCopies.map((copy) => copy.path);
-      for (const other of this.adapters) {
-        if (other.id === agent.id) continue;
-        const otherCell = snapshotBefore.effective[skill.id]?.[other.id]?.[ownerScope];
-        if (!otherCell?.visible || otherCell.via !== 'native') continue;
-        const otherNative = new Set<string>();
-        for (const presence of otherCell.presences) {
-          if (presence.kind === 'native' && presence.matchesHome && presence.matchedCopyPath) {
-            otherNative.add(presence.matchedCopyPath);
-          }
-        }
-        if (otherCell.winner?.matchedCopyPath) otherNative.add(otherCell.winner.matchedCopyPath);
-        if (otherNative.size === 0) continue;
-        if (![...otherNative].every((item) => adoptedPaths.some((adopted) => samePath(adopted, item)))) continue;
-        const relation = snapshotBefore.activations.find(
-          (item) => item.skillId === skill.id && item.agentId === other.id && item.scopeKey === ownerScope,
-        );
-        if (relation && (relation.status === 'active' || relation.status === 'partial')) continue;
-        stoppedAgentIds.push(other.id);
-      }
+      stoppedAgentIds.push(...stopImpact.stoppedAgents.map((item) => item.id));
     } else {
       const primary = copyViews[0]!;
       if (primary.managed) {
@@ -3247,13 +3031,12 @@ export class SkillshelfService {
       });
     }
 
-    const movedPlans: AdoptPlan[] = [];
-    try {
-      for (const plan of plans) {
-        await relocateSkillHome({ sourceDir: plan.sourceReal, targetDir: plan.targetHome });
-        movedPlans.push(plan);
-      }
-    } catch (error) {
+    const relocation = await applyRelocationPlan(
+      plans.map((plan) => ({ sourceDir: plan.sourceReal, targetDir: plan.targetHome })),
+    );
+    const movedPlans: AdoptPlan[] = plans.slice(0, relocation.completed.length);
+    if (relocation.failure) {
+      const error = relocation.failure.error;
       const rollbackFailures = await this.rollbackRelocations(
         movedPlans.map((plan) => ({ sourceDir: plan.targetHome, targetDir: plan.sourceReal })),
       );
@@ -3601,15 +3384,13 @@ export class SkillshelfService {
       plan.projections = await this.projectionLinksForHome(entry.skillId, plan.managedReal);
     }
 
-    const moved: UndoPlan[] = [];
-    try {
-      for (const plan of plans) {
-        await relocateSkillHome({ sourceDir: plan.managedReal, targetDir: plan.original });
-        moved.push(plan);
-      }
-    } catch (error) {
+    const relocation = await applyRelocationPlan(
+      plans.map((plan) => ({ sourceDir: plan.managedReal, targetDir: plan.original })),
+    );
+    if (relocation.failure) {
+      const error = relocation.failure.error;
       const rollbackFailures = await this.rollbackRelocations(
-        moved.map((plan) => ({ sourceDir: plan.original, targetDir: plan.managedReal })),
+        plans.map((plan) => ({ sourceDir: plan.original, targetDir: plan.managedReal })),
       );
       if (entry.enable) {
         return await combinedUndoFailure(
@@ -4170,44 +3951,6 @@ export class SkillshelfService {
       skillFile: skill.skillFile,
     }));
   }
-
-  private sourceCatalogView(source: RemoteSourceRecord): SourceCatalogSkill[] {
-    const owned = new Map(
-      this.state.remoteSkills.filter((record) => record.sourceId === source.id).map((record) => [record.name, record]),
-    );
-    const shelfSkills = this.snapshot?.skills ?? [];
-    return source.catalog.map((item) => {
-      if (owned.has(item.name)) {
-        return {
-          name: item.name,
-          description: item.description,
-          pathInSource: item.pathInSource,
-          skillFile: item.skillFile,
-          state: 'installed' as const,
-        };
-      }
-      const existingRemote = this.state.remoteSkills.find((record) => record.name === item.name);
-      const local = shelfSkills.find((skill) => skill.ownerScope === SCOPE_GLOBAL && skill.origin === 'local' && skill.name === item.name);
-      if (existingRemote || local) {
-        return {
-          name: item.name,
-          description: item.description,
-          pathInSource: item.pathInSource,
-          skillFile: item.skillFile,
-          state: 'blocked' as const,
-          reason: local ? '与本地技能同名，不能覆盖' : '技能库中已存在同名技能',
-        };
-      }
-      return {
-        name: item.name,
-        description: item.description,
-        pathInSource: item.pathInSource,
-        skillFile: item.skillFile,
-        state: 'available' as const,
-      };
-    });
-  }
-
 
   private summarizeBatch(results: Array<{ outcome: 'ok' | 'skipped' | 'failed' }>): BatchSummary {
     return {
@@ -5226,10 +4969,7 @@ export class SkillshelfService {
           sourceReal: string;
           trashPath: string;
         }
-        const copyViews: SkillCopyView[] =
-          skill.copies.length > 0
-            ? skill.copies
-            : [{ path: skill.homePath, displayPath: skill.homeDisplayPath, managed: skill.placement === 'managed' }];
+        const copyViews = skillCopies(skill);
         const entryId = randomId('trash', 8);
         const plans: RemoveCopyPlan[] = [];
         let prepareError = '';
@@ -5253,13 +4993,18 @@ export class SkillshelfService {
           continue;
         }
         const movedPlans: RemoveCopyPlan[] = [];
+        let relocationError: unknown = null;
         try {
           await ensureDir(this.trashDir);
-          for (const plan of plans) {
-            await relocateSkillHome({ sourceDir: plan.sourceReal, targetDir: plan.trashPath });
-            movedPlans.push(plan);
-          }
+          const relocation = await applyRelocationPlan(
+            plans.map((plan) => ({ sourceDir: plan.sourceReal, targetDir: plan.trashPath })),
+          );
+          movedPlans.push(...plans.slice(0, relocation.completed.length));
+          if (relocation.failure) relocationError = relocation.failure.error;
         } catch (error) {
+          relocationError = error;
+        }
+        if (relocationError) {
           const rollbackFailures = await this.rollbackRelocations(
             movedPlans.map((plan) => ({ sourceDir: plan.trashPath, targetDir: plan.sourceReal })),
           );
@@ -5267,7 +5012,7 @@ export class SkillshelfService {
             rollbackFailures.length > 0
               ? `；原目录未能放回（${rollbackFailures.join('；')}），请在技能库确认目录位置后再试`
               : '';
-          push({ outcome: 'failed', message: `移除失败：${errorMessage(error)}${rollbackNote}` });
+          push({ outcome: 'failed', message: `移除失败：${errorMessage(relocationError)}${rollbackNote}` });
           continue;
         }
         const rollbackMoves = (): Promise<string[]> =>
@@ -5412,16 +5157,12 @@ export class SkillshelfService {
           else throw new AppError('CONFLICT', `原目录 ${this.display(parent)} 已不存在，无法恢复；可以彻底删除。`);
         }
       }
-      const moved: RestoreTarget[] = [];
-      try {
-        for (const target of targets) {
-          await relocateSkillHome({
-            sourceDir: target.sourceReal!,
-            targetDir: target.originalHomePath,
-          });
-          moved.push(target);
-        }
-      } catch (error) {
+      const relocation = await applyRelocationPlan(
+        targets.map((target) => ({ sourceDir: target.sourceReal!, targetDir: target.originalHomePath })),
+      );
+      const moved: RestoreTarget[] = targets.slice(0, relocation.completed.length);
+      if (relocation.failure) {
+        const error = relocation.failure.error;
         const rollbackFailures = await this.rollbackRelocations(
           moved.map((target) => ({ sourceDir: target.originalHomePath, targetDir: target.sourceReal! })),
         );

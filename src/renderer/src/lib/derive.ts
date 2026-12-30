@@ -7,18 +7,33 @@ import type {
   IssueActionId,
   IssueSeverity,
   ScopeKey,
-  SkillCopyView,
   SkillView,
   Snapshot,
   SourceView,
   Workspace,
 } from '@shared/contracts';
 import {
+  GLOBAL_SCOPE,
+  effectiveCell as getEffective,
+  isInPlaceNative,
+  shelfSkillsForScope,
+} from '@shared/skill-rules';
+import {
   ATTENTION_SKILL_STATUSES,
   SKILL_STATUS_FALLBACK,
 } from './labels';
 
-export const GLOBAL_SCOPE: ScopeKey = 'global';
+export {
+  GLOBAL_SCOPE,
+  adoptEnableImpact,
+  conflictingRelationsFor,
+  copyForEffective,
+  effectiveCell as getEffective,
+  isInPlaceNative,
+  nativeStopImpact,
+  readersForCopy,
+  shelfSkillsForScope,
+} from '@shared/skill-rules';
 
 /** Inventory view that lists every collected skill, enabled or not. Never a real activation scope. */
 export const ALL_SCOPE: ScopeKey = 'all';
@@ -80,32 +95,6 @@ export function scopesOf(snapshot: Pick<Snapshot, 'workspaces'>): ScopeOption[] 
   ];
 }
 
-/** Skills whose Home is owned by a scope. */
-/**
- * A skill is on a scope's shelf when it is really there: it has an activation record in that
- * scope, or one of its copies is still an in-place directory owned by that scope. Any activation
- * record counts so blocked or broken projections stay visible where they were enabled. Skills
- * that are merely owned by the scope, or that a workspace only inherits from the global
- * projection, stay off the shelf.
- */
-export function shelfSkillsForScope(snapshot: Snapshot, scopeKey: ScopeKey): SkillView[] {
-  const inScope = new Set<string>();
-  for (const relation of snapshot.activations) {
-    if (relation.scopeKey === scopeKey) inScope.add(relation.skillId);
-  }
-  return snapshot.skills.filter(
-    (skill) =>
-      inScope.has(skill.id) ||
-      (skill.ownerScope === scopeKey && hasInPlaceCopy(skill)),
-  );
-}
-
-/** True while any physical copy of the skill still sits in place instead of the managed library. */
-function hasInPlaceCopy(skill: SkillView): boolean {
-  if (skill.copies.length === 0) return skill.placement === 'in-place';
-  return skill.copies.some((copy) => !copy.managed);
-}
-
 /** Skills a view lists: every collected skill in 全部, the scope shelf in a scope view. */
 export function skillsForView(snapshot: Snapshot, scopeKey: ScopeKey): SkillView[] {
   return scopeKey === ALL_SCOPE ? snapshot.skills : shelfSkillsForScope(snapshot, scopeKey);
@@ -114,185 +103,6 @@ export function skillsForView(snapshot: Snapshot, scopeKey: ScopeKey): SkillView
 /* -------------------------------------------------------------------------- */
 /* Effective state & activation relations                                     */
 /* -------------------------------------------------------------------------- */
-
-export function getEffective(
-  snapshot: Snapshot,
-  skillId: string,
-  agentId: string,
-  scopeKey: ScopeKey,
-): EffectiveCell | undefined {
-  return snapshot.effective[skillId]?.[agentId]?.[scopeKey];
-}
-
-function sameCopyPath(left: string | undefined, right: string | undefined): boolean {
-  if (!left || !right) return false;
-  const norm = (value: string): string => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  return norm(left) === norm(right);
-}
-
-/** The physical directory a cell's effective state resolves to. */
-export function copyForEffective(
-  skill: Pick<SkillView, 'copies'> | undefined,
-  eff: EffectiveCell | undefined,
-): SkillCopyView | undefined {
-  const matched = eff?.winner?.matchedCopyPath;
-  if (!skill || !matched) return undefined;
-  return skill.copies.find((copy) => sameCopyPath(copy.path, matched));
-}
-
-/** True when the cell is visible through a real project/global directory that is still in place. */
-export function isInPlaceNative(
-  skill: Pick<SkillView, 'copies'> | undefined,
-  eff: EffectiveCell | undefined,
-): boolean {
-  const copy = copyForEffective(skill, eff);
-  return Boolean(copy && !copy.managed);
-}
-
-function nativeCopyPaths(eff: EffectiveCell | undefined): string[] {
-  if (!eff) return [];
-  const paths = new Set<string>();
-  for (const presence of eff.presences) {
-    if (presence.kind === 'native' && presence.matchesHome && presence.matchedCopyPath) {
-      paths.add(presence.matchedCopyPath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase());
-    }
-  }
-  if (eff.winner?.kind === 'native' && eff.winner.matchedCopyPath) {
-    paths.add(eff.winner.matchedCopyPath.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase());
-  }
-  return [...paths];
-}
-
-export interface NativeStopImpact {
-  /** In-place directories that will be moved into the managed library. */
-  copies: SkillCopyView[];
-  /** Agents that lose native visibility, the clicked Agent first. */
-  stoppedAgents: AgentView[];
-}
-
-/**
- * What stopping native visibility for the clicked Agent does: every Agent that
- * reads one of the same in-place directories loses native visibility together
- * unless it has its own active projection keeping it enabled.
- */
-export function nativeStopImpact(
-  snapshot: Snapshot,
-  skill: SkillView,
-  clickedAgentId: string,
-  scopeKey: ScopeKey,
-): NativeStopImpact {
-  const clickedCell = getEffective(snapshot, skill.id, clickedAgentId, scopeKey);
-  const clickedPaths = new Set(nativeCopyPaths(clickedCell));
-  const copies = skill.copies.filter(
-    (copy) => !copy.managed && clickedPaths.has(copy.path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()),
-  );
-  const adoptedPaths = new Set(copies.map((copy) => copy.path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()));
-  const stoppedAgents: AgentView[] = [];
-  const clicked = snapshot.agents.find((agent) => agent.id === clickedAgentId);
-  if (clicked) stoppedAgents.push(clicked);
-  for (const agent of snapshot.agents) {
-    if (agent.id === clickedAgentId) continue;
-    const otherCell = getEffective(snapshot, skill.id, agent.id, scopeKey);
-    if (!otherCell?.visible || otherCell.via !== 'native') continue;
-    const otherPaths = nativeCopyPaths(otherCell);
-    if (otherPaths.length === 0) continue;
-    if (!otherPaths.every((item) => adoptedPaths.has(item))) continue;
-    const relation = relationFor(snapshot, skill.id, agent.id, scopeKey);
-    if (relation && (relation.status === 'active' || relation.status === 'partial')) continue;
-    stoppedAgents.push(agent);
-  }
-  return { copies, stoppedAgents };
-}
-
-export interface AdoptEnableImpact {
-  /** Primary in-place copy that adoption moves into the managed library. */
-  movedCopy: SkillCopyView | undefined;
-  /** True when the target Agent itself directly reads the copy that will move. */
-  targetReadsMovedCopy: boolean;
-  /** Other Agents losing their native visibility unless a link keeps them visible. */
-  otherReaders: AgentView[];
-  /** Other Agents reading the moved copy that stay visible through another copy or an existing link. */
-  unaffectedReaders: AgentView[];
-}
-
-/**
- * What adopting the primary in-place copy to enable one Agent in another scope
- * does to the other Agents that directly read that copy in the owner scope.
- * Matches the backend rule: another copy or an existing effective link keeps an
- * Agent visible, so it is not counted as affected but still listed as a reader.
- */
-export function adoptEnableImpact(
-  snapshot: Snapshot,
-  skill: SkillView,
-  targetAgentId: string,
-): AdoptEnableImpact {
-  const movedCopy: SkillCopyView =
-    skill.copies[0] ??
-    ({
-      path: skill.homePath,
-      displayPath: skill.homeDisplayPath,
-      managed: skill.placement === 'managed',
-    } satisfies SkillCopyView);
-  const normalize = (value: string): string => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-  const movedPaths = new Set([normalize(movedCopy.path)]);
-  if (movedCopy.originPath) movedPaths.add(normalize(movedCopy.originPath));
-  const hasNativeMovedPresence = (agentId: string): boolean => {
-    const cell = getEffective(snapshot, skill.id, agentId, skill.ownerScope);
-    if (!cell) return false;
-    const paths = [...nativeCopyPaths(cell)];
-    if (cell.winner?.kind === 'native' && cell.winner.matchedCopyPath) {
-      paths.push(normalize(cell.winner.matchedCopyPath));
-    }
-    return paths.some((item) => movedPaths.has(item));
-  };
-  const readsOnlyMovedCopy = (agentId: string): boolean => {
-    const cell = getEffective(snapshot, skill.id, agentId, skill.ownerScope);
-    if (!cell?.visible || cell.via !== 'native') return false;
-    const nativePaths = nativeCopyPaths(cell);
-    if (nativePaths.length === 0) return false;
-    if (!nativePaths.every((item) => movedPaths.has(item))) return false;
-    const hasExistingLink = snapshot.activations.some(
-      (relation) =>
-        relation.skillId === skill.id &&
-        relation.agentId === agentId &&
-        (relation.status === 'active' || relation.status === 'partial'),
-    );
-    return !hasExistingLink;
-  };
-  const targetReadsMovedCopy = readsOnlyMovedCopy(targetAgentId);
-  const otherReaders: AgentView[] = [];
-  const unaffectedReaders: AgentView[] = [];
-  for (const agent of snapshot.agents) {
-    if (agent.id === targetAgentId) continue;
-    if (!hasNativeMovedPresence(agent.id)) continue;
-    if (readsOnlyMovedCopy(agent.id)) otherReaders.push(agent);
-    else unaffectedReaders.push(agent);
-  }
-  return { movedCopy, targetReadsMovedCopy, otherReaders, unaffectedReaders };
-}
-
-/** Agent names that directly read the given copy directory in the skill's owner scope. */
-export function readersForCopy(
-  snapshot: Snapshot,
-  skill: SkillView,
-  copy: Pick<SkillCopyView, 'path'>,
-): string[] {
-  const readers: string[] = [];
-  for (const agent of snapshot.agents) {
-    const cell = getEffective(snapshot, skill.id, agent.id, skill.ownerScope);
-    if (!cell) continue;
-    const matched = copy.path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
-    const reads = cell.presences.some(
-      (presence) =>
-        presence.kind === 'native' &&
-        presence.matchesHome &&
-        Boolean(presence.matchedCopyPath) &&
-        presence.matchedCopyPath!.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() === matched,
-    );
-    if (reads) readers.push(agent.name);
-  }
-  return readers;
-}
 
 export function relationsFor(snapshot: Snapshot, skillId: string, agentId: string): ActivationView[] {
   return snapshot.activations.filter((rel) => rel.skillId === skillId && rel.agentId === agentId);
@@ -823,25 +633,6 @@ export function sourceInstalledSkills(snapshot: Snapshot, source: SourceView): S
 /* -------------------------------------------------------------------------- */
 /* Multi-scope skill helpers                                                  */
 /* -------------------------------------------------------------------------- */
-
-/**
- * Recorded relations of the same (skill × Agent) in the opposite scope group
- * that would conflict with enabling it in `scopeKey`: for a workspace target
- * the global relation, for the global target any workspace relation.
- */
-export function conflictingRelationsFor(
-  snapshot: Snapshot,
-  skillId: string,
-  agentId: string,
-  scopeKey: ScopeKey,
-): ActivationView[] {
-  return snapshot.activations.filter(
-    (relation) =>
-      relation.skillId === skillId &&
-      relation.agentId === agentId &&
-      (scopeKey === GLOBAL_SCOPE ? relation.scopeKey !== GLOBAL_SCOPE : relation.scopeKey === GLOBAL_SCOPE),
-  );
-}
 
 /** Scopes where the skill currently has a recorded activation, in display order. */
 export function activeScopesFor(snapshot: Snapshot, skillId: string): ScopeKey[] {
