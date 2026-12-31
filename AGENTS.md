@@ -2,6 +2,8 @@
 
 SkillShelf（技能书架）是 Electron 40 + React 19 + TypeScript strict 的独立桌面客户端，单用户、本地优先，用「技能 × Agent × 作用域」管理多 Agent 技能。产品基线是 [REQUIREMENTS.md](REQUIREMENTS.md)。开始任何改动前先读它；范围外功能（技能创作/编辑/预览/执行、市场、账号/云同步、浏览器管理端）不要加。
 
+Working code isn't enough. Strategic Programming, avoid tactical programming.
+
 ## 地图
 
 - `src/shared/contracts.ts` — 跨进程类型、`Snapshot`、`IPC_CHANNELS`、`SkillshelfApi` 的唯一来源。改 IPC 从这里开始。`src/shared/skill-rules.ts` 是核心与界面共用的纯领域规则（副本回退、原位可见、读者影响面、书架成员、跨范围冲突）。
@@ -16,7 +18,7 @@ SkillShelf（技能书架）是 Electron 40 + React 19 + TypeScript strict 的�
 ```powershell
 npx tsc --noEmit -p tsconfig.json   # 含 renderer 与 E2E
 npm run lint
-npx vitest run                      # 170 个单元/集成
+npx vitest run                      # 单元/集成测试
 npm run build
 npx playwright test                 # 19 条真实 Electron E2E（smoke / catalog-flow / scope-flow / all-view / agent-registry / settings-flow / interaction-flow / window-tray / desktop-flow / remote-flow / large-shelf / adopt-upstream）
 npm run verify                      # lint → typecheck → test → test:e2e；提交前必跑
@@ -34,8 +36,8 @@ npm run verify:packaged             # 隔离沙箱冒烟 release/win-unpacked/Sk
 - **本地技能回收站**：只有本地技能进入回收站；远端技能移除仍直接删除受管副本并保留来源、镜像与 `source.catalog`，之后可从来源重新收录，不进回收站。`trash` 记录保存 `skillId`、`name`、`description`、`ownerScope`、主目录原位置与回收站目录、移除时间；同名技能有多份目录时其余目录存放在 `extraCopies`（各带原位置、回收站目录与描述），恢复、彻底删除、清空都按整条记录处理全部目录。`restoreTrashEntry` 要求所有条目字面路径严格位于 `<data>/trash` 内、`lstat` 为真实目录且 realpath 仍严格位于回收站内，并要求所属工作区仍注册、原位置全部空闲且同归属无同名技能，然后把目录移回原位置；位于受管库的目录按路径重新登记 `localSkills` / `managedWorkspaceSkills`（主副本沿用 `entry.skillId` 作为记录 id，其余副本带 `skillId` 分组键，描述与调用策略从目录读取），原位目录由后续扫描重新发现；不恢复原激活关系。`deleteTrashEntry` / `emptyTrash` 拒绝存储路径字面离开 `<data>/trash` 的条目；条目存在时拒绝非目录条目（如目录链接、文件）并校验 realpath 仍严格位于回收站内后才删除，目录已缺失的条目仍可清理记录。回收站条目在恢复时若目录缺失会如实拒绝。
 - **来源仓库与技能副本分层**：一个规范仓库对应一个来源，镜像保存整仓（`cache/repos/<owner>--<repo>`），`source.catalog` 持久化完整技能目录；预览与刷新都扫描整仓，不从仓库链接截取子目录。收录是按 skill 名增量幂等复制到 `library/<owner>--<repo>/<技能名>`（本地纳管用 `library/local/<技能名>`）；不要用哈希或随机串做目录名，内部 ID 不对外展示。重复添加同一仓库必须合并来源。添加来源与来源页补录只负责收录到书架，默认不勾选任何技能；启用统一由库存承担。
 - **批量操作**：`setBatchActivation` / `removeSkills` 逐项执行、逐项回执；单项跳过或失败不影响其余项。批量启用跳过已有 active、原生可见（任一原位副本被该 Agent 直接读取）、已在全局或其他范围启用的同一 `(技能 × Agent)` 冲突项、以及原位置以外范围的原位技能（提示先纳入管理）；批量移除默认跳过有本地改动的远端技能（`includeLocalChanges` 才删除）、标记被占用/部分阻塞投影的项，非应用创建的链接保留，本地技能全部目录移入回收站并在回执中返回 `trashId` / `trashPath` / `trashDisplayPath`。
-- **有效状态来自真实根目录**：`effective` 由 `computeEffective` 推导；书签的「已启用并验证生效」只来自回读与有效状态，不能凭调用意图。异常/遮蔽/阻塞要如实显示，不假启用。同名合法目录都是技能副本，命中副本的 native presence 带 `matchedCopyPath` 标出所读副本，`via` 只有 `native` / `global` / `workspace` / `other` / `none`；不存在「自带副本」特殊状态。全局书库技能被其他同名项盖过仍为 `shadowed` 告警，同名位置被无效内容占用仍为 `blocked`。扫描时自动对账激活记录：缺失的 target 直接剔除（`app` 创建的悬空链接一并清理），记录无剩余 target 即删除并关闭 issue；技能不在库存时同样静默清理，不留 orphan 提示。只有被占用的 target 保留 `activation-blocked` issue 与重试/移除动作。
-- **作用域与范围视图**：全局对所有工作区生效且不能单工作区屏蔽；工作区只对该项目生效；工作区可继承全局（`via: 'global'`）。启用写项目根，全局写用户级根。技能库顶部单选范围视图（全部 / 全局 / 各工作区，默认全局），切换只切换库存范围，不改激活；侧栏计数为技能总数，范围视图计数为该范围书架技能数，「全部」计数为库存技能总数。`SkillView` 不再带单值 `scope`，没有 `skillScopes` 配置与 `setSkillScope`；激活范围由实际关系推导（`skillScopeText` / `activeScopesFor`）。「全部」不是真实作用域：派生里的书签/矩阵/摘要一律不传 `ALL_SCOPE`，库存改用 `summarizeSkillEverywhere` 跨范围汇总，行内不显示 Agent 书签，矩阵不高亮当前列。
+- **有效状态来自真实根目录**：`effective` 由 `computeEffective` 推导；书签的「已启用并验证生效」只来自回读与有效状态，不能凭调用意图。异常/遮蔽/阻塞要如实显示，不假启用。同名合法目录都是技能副本，命中副本的 native presence 带 `matchedCopyPath` 标出所读副本，`via` 只有 `native` / `global` / `workspace` / `other` / `none`；不存在「自带副本」特殊状态。全局书库技能被其他同名项盖过仍为 `shadowed` 告警，同名位置被无效内容占用仍为 `blocked`。扫描时自动对账激活记录：缺失的 target 直接剔除（`app` 创建的悬空链接一并清理），记录无剩余 target 即删除并关闭 issue；技能不在库存时同样静默清理，不留 orphan 提示。只有被占用的 target 保留 `activation-blocked` issue。
+- **作用域与范围视图**：全局对所有工作区生效且不能单工作区屏蔽；工作区只对该项目生效；工作区可继承全局（`via: 'global'`）。启用写项目根，全局写用户级根。技能库顶部单选范围视图（全部 / 全局 / 各工作区，默认全局），切换只切换库存范围，不改激活；侧栏计数为技能总数，范围视图计数为该范围书架技能数，「全部」计数为库存技能总数。`SkillView` 不带单值 `scope`，没有 `skillScopes` 配置或 `setSkillScope`；激活范围由实际关系推导（`skillScopeText` / `activeScopesFor`）。「全部」不是真实作用域：派生里的书签/矩阵/摘要一律不传 `ALL_SCOPE`，库存改用 `summarizeSkillEverywhere` 跨范围汇总，行内不显示 Agent 书签，矩阵不高亮当前列。
 - **远端保护**：刷新前比较 Home Manifest 与基线；本地改动存在时不得覆盖（`drifted`/`conflict` 需决策）；非法更新保留旧版；失败不能破坏库存/激活；新上游技能不自动安装，刷新报告只记录已收录技能的更新与移除；上游移除的技能保留并显示 `upstream-removed` 提醒，直到上游恢复或技能被移除。`keep-local` → `local-retained`（没有 UI 恢复上游路径）；`adopt-upstream` 必须破坏性确认。
 - **本地只读**：不提供任何新建/编辑/预览/保存/执行 `SKILL.md` 的入口；不执行技能内容；不保存 Git 凭据、不改用户 Git 配置。
 - **验证后回执**：`ActivationResult.verified` 只有 `active`/`inactive` 为 true；UI toast 使用结果消息；撤销只改链接与记录。
@@ -53,7 +55,7 @@ npm run verify:packaged             # 隔离沙箱冒烟 release/win-unpacked/Sk
 - 全局视图与工作区视图都只按「来源 / 本地」分组，不展示仓库内子目录层级，也不按归属另分「项目技能 / 来自全局书库」组；`shelfSkillsForScope` 决定范围书架（该范围有激活记录，或至少一份副本仍原位留在该范围目录里），范围视图里只有归属当前范围的技能可勾选与移除，「全部」视图里全部技能可勾选与移除，分组级选择只作用于这些可选技能。工作区视图没有额外的全局继承横幅，继承状态由矩阵与书签呈现。分组可折叠并记忆状态，搜索或筛选时自动展开。行首复选框与分组级联选择驱动批量操作栏（全局视图与「全部」视图可选作用域 + Agent 多选，工作区视图作用域固定为当前工作区）；批量 Agent 默认不选，未选 Agent 时批量启用/停用按钮禁用，批量移除不受影响；批量结果必须用 `batchSetActivation` / `removeSkills` 的逐项回执更新，不凭意图宣告成功。来源卡片内嵌可展开的完整仓库目录（`SourceCatalogBrowser`），平铺列出全部技能与收录状态，未收录项勾选后「收录 N 个技能」补进书架。
 - 刷新只更新 `source.catalog`、来源状态与已收录技能；预览与刷新都扫描整仓，不从仓库链接截取子目录。上游新增技能不自动收录，也不在刷新报告里单独列变更。
 - 本地技能移除时先用 `relocateSkillHome` 把名下全部目录移入 `<data>/trash/<entryId>--<技能名>`（其余副本追加 `--2`、`--3` 后缀，存入 `extraCopies`）再清理激活记录与受管记录，任一目录移动失败要已移动的目录全部移回原位置。
-- `retry-refresh` 不能在 `runRefreshJob` 内再调 `refreshSource`（互斥链死锁）；复用内部刷新步骤。
+- `runRefreshJob` 内不能再调 `refreshAll` / `refreshSource`（`refreshChain` 死锁）；复用内部刷新步骤。
 - Git mirror 的 `origin` 固定在 clone 时 URL；模拟断网要移走/重命名原仓库；改 `SKILLSHELF_GIT_REMOTE_MAP` 不会改已有 mirror 的 fetch 目标。
 - 更新/采用上游时必须同步 `record.description` 与 `record.invocation`；失败/缓存回退保留旧 Home 与基线。
 - `addWorkspace`/自定义 Agent 的路径、`localDir` 都经 realpath；不要拿未 realpath 的临时路径直接比字符串。
@@ -75,7 +77,7 @@ npm run verify:packaged             # 隔离沙箱冒烟 release/win-unpacked/Sk
 - 新行为先加/改测试：纯逻辑放 unit，状态机/回滚/保留语义放 integration（真实临时目录与真实 Git 本地夹具），用户流程放 E2E（真实 Electron/链接/键盘路径）。断言真实结果而非只是调用次数；覆盖失败保留旧状态与重试恢复。
 - 新增/修改 IPC：同步 `contracts.ts`、preload、`src/main/ipc.ts`（zod）、`renderer/src/lib/api.ts`、UI 调用与测试。当前非基础通道：`installSourceSkills`、`batchSetActivation`、`batchRemoveSkills`、`restoreTrashEntry`、`deleteTrashEntry`、`emptyTrash`、`adoptSkill`。
 - 文档同步：用户可见行为 → `README.md` + `CHANGELOG.md`；内部机制 → `docs/ARCHITECTURE.md`；Agent 约定 → `docs/ADAPTERS.md`；性能 → `docs/PERFORMANCE.md`；本文件只留会改变编码 Agent 行为的事实，避免重复 README。
-- 发布：更新版本/`CHANGELOG` → `npm run verify` → `npm run dist:win` → `verify:packaged`（可传已安装 exe）→ 生成 `release/SHA256SUMS.txt` → tag `v0.2.0`。`release/`、`out/`、`test-results/` 已忽略，不入库。
+- 发布：更新版本/`CHANGELOG` → `npm run verify` → `npm run dist:win` → `verify:packaged`（可传已安装 exe）→ 生成 `release/SHA256SUMS.txt` → tag `v<version>`。`release/`、`out/`、`test-results/` 已忽略，不入库。
 - 发布前仍需在可访问 GitHub 的环境补验真实公网/私有仓库，并补做 macOS/Linux 包与真实 Agent 运行时验证；详见 README「已实测与验证」「已知限制」。
 
 ## 不要做
