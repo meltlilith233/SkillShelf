@@ -2,7 +2,6 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type {
-  ActivationOutcome,
   ActivationRequest,
   ActivationResult,
   AdoptEnableOptions,
@@ -53,7 +52,6 @@ import type {
 } from '@shared/contracts';
 import {
   adoptEnableImpact,
-  conflictingRelations,
   isRelationActive as relationIsActive,
   isScopeActuallyActive as scopeIsActuallyActive,
   nativeStopImpact,
@@ -68,17 +66,25 @@ import {
   buildAdapters,
   findAdapter,
   getAllRootOccurrences,
-  getPrimaryMaterializeRoot,
-  getRootsForContext,
   isAgentTargetable,
   toAgentView,
   type AgentRuntime,
-  type RootRuntime,
 } from './adapters';
+import {
+  MAX_UNDO_ENTRIES,
+  runSetActivation,
+  runUndoMovedActivation,
+  type ActivationOperationsDeps,
+  type UndoEntry,
+} from './activation/operations';
+import {
+  conflictRecordsFor as conflictRecordsForWithDeps,
+  disableRelation as disableRelationWithDeps,
+  enableRelation as enableRelationWithDeps,
+} from './activation/relations';
 import { CompensationStack } from './compensation';
 import { AppError, errorMessage } from './errors';
 import {
-  classifyLinkTarget,
   createDirectoryLink,
   ensureDir,
   pathExists,
@@ -101,7 +107,7 @@ import {
 import { SCOPE_GLOBAL } from './scan/claims';
 import { addActivationTarget as addActivationTargetToState, type ActivationTargetParams } from './scan/activation-targets';
 import { getLocalDirSpecs as localDirSpecsFor, localDirViews } from './scan/discovery';
-import { inspectLinkedDirectory, inspectPlainDirectory } from './scan/inspection';
+import { inspectPlainDirectory } from './scan/inspection';
 import { reconcileInventory } from './scan/reconcile';
 import { buildSnapshotView } from './snapshot-view';
 import { GitClient, type GitTreeEntry } from './git';
@@ -169,16 +175,6 @@ export interface ServiceOptions {
   platform?: NodeJS.Platform;
 }
 
-interface UndoEntry {
-  skillId: string;
-  agentId: string;
-  scopeKey: string;
-  previousEnabled: boolean;
-  /** For a cross-scope move: the scopes the Agent was moved away from. */
-  movedFromScopeKeys?: string[];
-  createdAt: string;
-}
-
 interface NativeUndoEntry {
   skillId: string;
   stoppedAgentIds: string[];
@@ -204,8 +200,6 @@ interface AdoptedCopyInfo {
   managedHomePath: string;
   managedHomeDisplayPath: string;
 }
-
-const MAX_UNDO_ENTRIES = 20;
 
 function isoNow(now: () => Date): string {
   return now().toISOString();
@@ -481,58 +475,24 @@ export class SkillshelfService {
   /* Activation                                                               */
   /* ---------------------------------------------------------------------- */
 
-  private rootRuntimeFor(agent: AgentRuntime, scopeKey: string, rootPath: string): RootRuntime | undefined {
-    return getRootsForContext(agent, scopeKey, this.state.workspaces).find((root) =>
-      samePath(root.rootPath, rootPath),
-    );
-  }
-
-  private markActivationBlocked(params: {
-    skill: SkillView;
-    agent: AgentRuntime;
-    scopeKey: string;
-    detail: string;
-    nowIso: string;
-  }): void {
-    const { skill, agent, scopeKey, detail, nowIso } = params;
-    const key = activationIssueKey(skill.id, agent.id, scopeKey);
-    this.upsertIssue(
-      {
-        key,
-        kind: 'activation-blocked',
-        severity: 'warning',
-        title: `「${skill.name}」未能为 ${agent.name} 启用`,
-        body: `${agent.name} · ${this.scopeLabel(scopeKey)}：${detail}`,
-        sourceId: skill.remote?.sourceId,
-        sourceLabel: skill.remote?.label,
-        skillId: skill.id,
-        skillName: skill.name,
-        agentId: agent.id,
-        scopeKey,
-        actions: [],
+  private activationDeps(): ActivationOperationsDeps {
+    return {
+      state: this.state,
+      adapters: this.adapters,
+      platform: this.platform,
+      now: this.now,
+      snapshot: this.snapshot,
+      undoEntries: this.undoEntries,
+      display: (input) => this.display(input),
+      scopeLabel: (scopeKey) => this.scopeLabel(scopeKey),
+      markPendingDirty: () => {
+        this.pendingStateDirty = true;
       },
-      nowIso,
-    );
-  }
-
-  private skillHomePaths(skill: SkillView): string[] {
-    return skillCopies(skill).map((copy) => copy.path);
-  }
-
-  /**
-   * Copy a new projection should link to: the copy that came from (or still
-   * lives in) one of this Agent's roots for the scope, else the primary copy.
-   */
-  private targetCopyForEnable(skill: SkillView, agent: AgentRuntime, scopeKey: string): SkillCopyView {
-    const copies = skillCopies(skill);
-    for (const root of getRootsForContext(agent, scopeKey, this.state.workspaces)) {
-      const target = path.join(root.rootPath, skill.name);
-      const match = copies.find(
-        (copy) => samePath(copy.path, target) || (copy.originPath ? samePath(copy.originPath, target) : false),
-      );
-      if (match) return match;
-    }
-    return copies[0]!;
+      upsertIssue: (input, nowIso) => this.upsertIssue(input, nowIso),
+      resolveIssueByKey: (key, nowIso) => this.resolveIssueByKey(key, nowIso),
+      addActivationTarget: (params) => this.addActivationTarget(params),
+      reconcile: () => this.reconcileInternal(),
+    };
   }
 
   private async enableRelation(
@@ -540,146 +500,7 @@ export class SkillshelfService {
     agent: AgentRuntime,
     scopeKey: string,
   ): Promise<{ changed: boolean; blockedMessage?: string }> {
-    const nowIso = isoNow(this.now);
-    const home = this.targetCopyForEnable(skill, agent, scopeKey).path;
-    const homes = this.skillHomePaths(skill);
-    const homeStat = await fs.stat(home).catch(() => null);
-    if (!homeStat || !homeStat.isDirectory()) {
-      throw new AppError('NOT_FOUND', '技能本体目录不存在，无法创建投影。请先刷新技能状态或采用上游版本。');
-    }
-    const primary = getPrimaryMaterializeRoot(agent, scopeKey, this.state.workspaces);
-    if (!primary) {
-      throw new AppError('VALIDATION', '该 Agent 在此作用域没有可写入的物化根目录。');
-    }
-    const existing = this.state.activations.find(
-      (item) => item.skillId === skill.id && item.agentId === agent.id && item.scopeKey === scopeKey,
-    );
-
-    if (existing) {
-      const blockedMessages: string[] = [];
-      let changed = false;
-      if (existing.targets.length === 0) {
-        const root = this.rootRuntimeFor(agent, scopeKey, primary.rootPath);
-        if (!root) throw new AppError('VALIDATION', '找不到物化根目录的适配器声明。');
-        const targetPath = path.join(primary.rootPath, skill.name);
-        await ensureDir(primary.rootPath);
-        await createDirectoryLink(home, targetPath, this.platform);
-        this.addActivationTarget({
-          skillId: skill.id,
-          skillName: skill.name,
-          agentId: agent.id,
-          scopeKey,
-          targetPath,
-          root,
-          createdBy: 'app',
-          nowIso,
-        });
-        changed = true;
-      }
-      for (const target of existing.targets) {
-        const state = await classifyLinkTarget(target.path, homes);
-        if (state.status === 'active') continue;
-        if (state.status === 'blocked') {
-          blockedMessages.push(`${this.display(target.path)}：${state.message}`);
-          continue;
-        }
-        try {
-          await createDirectoryLink(home, target.path, this.platform);
-          target.createdBy = 'app';
-          changed = true;
-        } catch (error) {
-          blockedMessages.push(`${this.display(target.path)}：${errorMessage(error)}`);
-        }
-      }
-      if (changed) this.pendingStateDirty = true;
-      if (changed) this.resolveIssueByKey(activationIssueKey(skill.id, agent.id, scopeKey), nowIso);
-      return {
-        changed,
-        ...(blockedMessages.length > 0 ? { blockedMessage: blockedMessages.join('；') } : {}),
-      };
-    }
-
-    const targetPath = path.join(primary.rootPath, skill.name);
-    const existingEntry = await fs.lstat(targetPath).catch(() => null);
-    if (existingEntry) {
-      if (existingEntry.isSymbolicLink()) {
-        const linkState = await classifyLinkTarget(targetPath, homes);
-        if (linkState.status === 'active') {
-          const root = this.rootRuntimeFor(agent, scopeKey, primary.rootPath);
-          if (!root) throw new AppError('VALIDATION', '找不到物化根目录的适配器声明。');
-          const changed = this.addActivationTarget({
-            skillId: skill.id,
-            skillName: skill.name,
-            agentId: agent.id,
-            scopeKey,
-            targetPath,
-            root,
-            createdBy: 'existing',
-            nowIso,
-          });
-          if (changed) this.pendingStateDirty = true;
-          this.resolveIssueByKey(activationIssueKey(skill.id, agent.id, scopeKey), nowIso);
-          return { changed };
-        }
-        const targetLabel = this.display(targetPath);
-        const skillLabel = `${skill.name}（${this.display(home)}）`;
-        if (skill.ownerScope !== SCOPE_GLOBAL) {
-          const copy = await inspectLinkedDirectory(targetPath);
-          if (copy.kind === 'skill' && copy.definition?.name === skill.name) {
-            return {
-              changed: false,
-              blockedMessage: `${targetLabel} 已经链接到另一份同名的 ${skill.name}，${agent.name} 会直接读取它，无需启用。若要改读 SkillShelf 里的 ${skillLabel}，请先把 ${targetLabel} 这个链接改名或移走。`,
-            };
-          }
-        }
-        const detail = linkState.message.startsWith('目标链接指向其他位置')
-          ? `${targetLabel} 已经链接到另一份技能，SkillShelf 没有覆盖它。要让 SkillShelf 里的 ${skillLabel} 在 ${agent.name} 生效，请先把 ${targetLabel} 这个链接改名或移走。`
-          : `${targetLabel} 已被其他内容占用，SkillShelf 没有覆盖它。要让 SkillShelf 里的 ${skillLabel} 在 ${agent.name} 生效，请先把 ${targetLabel} 改名或移走。`;
-        this.markActivationBlocked({ skill, agent, scopeKey, detail, nowIso });
-        return { changed: false, blockedMessage: detail };
-      }
-      if (existingEntry.isDirectory() && homes.some((item) => samePath(targetPath, item))) {
-        throw new AppError('VALIDATION', '技能本体直接位于该 Agent 根目录中，无需也无法再创建投影。');
-      }
-      if (existingEntry.isDirectory() && skill.ownerScope !== SCOPE_GLOBAL) {
-        const copy = await inspectPlainDirectory(targetPath);
-        if (copy.kind === 'skill' && copy.definition?.name === skill.name) {
-          return {
-            changed: false,
-            blockedMessage: `${this.display(targetPath)} 里已有一份同名的 ${skill.name} 文件夹，${agent.name} 会直接读取它，无需启用。若要改读 SkillShelf 里的 ${skill.name}（${this.display(home)}），请先把 ${this.display(targetPath)} 改名或移走。`,
-          };
-        }
-      }
-      const detail = existingEntry.isDirectory()
-        ? `${this.display(targetPath)} 里已有一份同名的 ${skill.name} 文件夹，SkillShelf 没有覆盖它。要让 SkillShelf 里的 ${skill.name}（${this.display(home)}）在 ${agent.name} 生效，请先把 ${this.display(targetPath)} 这个文件夹改名或移走。`
-        : `${this.display(targetPath)} 被另一个文件占用，SkillShelf 没有覆盖它。要让 SkillShelf 里的 ${skill.name}（${this.display(home)}）在 ${agent.name} 生效，请先移走 ${this.display(targetPath)} 这个文件。`;
-      this.markActivationBlocked({ skill, agent, scopeKey, detail, nowIso });
-      return { changed: false, blockedMessage: detail };
-    }
-
-    const root = this.rootRuntimeFor(agent, scopeKey, primary.rootPath);
-    if (!root) throw new AppError('VALIDATION', '找不到物化根目录的适配器声明。');
-    try {
-      await ensureDir(primary.rootPath);
-      await createDirectoryLink(home, targetPath, this.platform);
-    } catch (error) {
-      const detail = `${this.display(targetPath)}：${errorMessage(error)}`;
-      this.markActivationBlocked({ skill, agent, scopeKey, detail, nowIso });
-      return { changed: false, blockedMessage: detail };
-    }
-    this.addActivationTarget({
-      skillId: skill.id,
-      skillName: skill.name,
-      agentId: agent.id,
-      scopeKey,
-      targetPath,
-      root,
-      createdBy: 'app',
-      nowIso,
-    });
-    this.pendingStateDirty = true;
-    this.resolveIssueByKey(activationIssueKey(skill.id, agent.id, scopeKey), nowIso);
-    return { changed: true };
+    return enableRelationWithDeps(this.activationDeps(), skill, agent, scopeKey);
   }
 
   private async disableRelation(
@@ -687,91 +508,7 @@ export class SkillshelfService {
     agent: AgentRuntime,
     scopeKey: string,
   ): Promise<{ changed: boolean; note?: string }> {
-    const nowIso = isoNow(this.now);
-    const roots = getRootsForContext(agent, scopeKey, this.state.workspaces).filter((root) =>
-      scopeKey === SCOPE_GLOBAL
-        ? root.rootScope === 'global'
-        : root.rootScope === 'workspace' && root.workspaceId === scopeKey,
-    );
-    const existing = this.state.activations.find(
-      (item) => item.skillId === skill.id && item.agentId === agent.id && item.scopeKey === scopeKey,
-    );
-    const homes = this.skillHomePaths(skill);
-    const homeReals = await Promise.all(
-      homes.map(async (home) => fs.realpath(home).catch(() => path.resolve(home))),
-    );
-    const isAnyHomePath = (candidate: string): boolean =>
-      homes.some((home) => samePath(candidate, home)) || homeReals.some((real) => samePath(candidate, real));
-
-    // If a skill directory lives directly inside a root, it is native visibility
-    // and cannot be turned off without touching the directory; refuse explicitly.
-    for (const root of roots) {
-      const candidate = path.join(root.rootPath, skill.name);
-      const stat = await fs.lstat(candidate).catch(() => null);
-      if (!stat) continue;
-      if (!stat.isSymbolicLink() && stat.isDirectory() && isAnyHomePath(candidate)) {
-        throw new AppError(
-          'CONFLICT',
-          `技能本体直接位于 ${agent.name} 的扫描目录中，无法仅通过移除投影停用；请在检查器激活矩阵中点击该格，托管本体后停用。`,
-        );
-      }
-    }
-
-    const candidatePaths = new Set<string>();
-    for (const target of existing?.targets ?? []) candidatePaths.add(pathKey(target.path));
-    for (const root of roots) candidatePaths.add(pathKey(path.join(root.rootPath, skill.name)));
-
-    let changed = false;
-    let removedCount = 0;
-    let note: string | undefined;
-    const leftover: string[] = [];
-    for (const key of candidatePaths) {
-      const candidate = existing?.targets.find((target) => pathKey(target.path) === key)?.path ?? key;
-      let stat;
-      try {
-        stat = await fs.lstat(candidate);
-      } catch {
-        continue;
-      }
-      if (!stat.isSymbolicLink()) {
-        if (stat.isDirectory() && isAnyHomePath(candidate)) {
-          throw new AppError('CONFLICT', '目标位置是技能本体实体目录，无法停用。');
-        }
-        leftover.push(this.display(candidate));
-        continue;
-      }
-      let resolved: string | null = null;
-      try {
-        resolved = await fs.realpath(candidate);
-      } catch {
-        resolved = null;
-      }
-      if (resolved && !isAnyHomePath(resolved)) {
-        leftover.push(this.display(candidate));
-        continue;
-      }
-      await removeDirectoryLink(candidate);
-      removedCount += 1;
-      changed = true;
-    }
-    if (removedCount === 0 && existing && existing.targets.some((target) => !leftover.includes(this.display(target.path)))) {
-      // Every recorded target was already missing; removing the stale record
-      // still changes app state and is undoable.
-    }
-    if (existing) {
-      const index = this.state.activations.findIndex((item) => item.id === existing.id);
-      if (index >= 0) {
-        this.state.activations.splice(index, 1);
-        changed = true;
-        this.pendingStateDirty = true;
-      }
-      this.resolveIssueByKey(activationIssueKey(skill.id, agent.id, scopeKey), nowIso);
-    }
-    if (leftover.length > 0) {
-      note = `以下同名位置不是指向本体的投影，未被触碰：${leftover.join('、')}`;
-    }
-    if (changed) this.pendingStateDirty = true;
-    return { changed, ...(note ? { note } : {}) };
+    return disableRelationWithDeps(this.activationDeps(), skill, agent, scopeKey);
   }
 
   async setActivation(input: ActivationRequest): Promise<ActivationResult> {
@@ -781,24 +518,7 @@ export class SkillshelfService {
 
   /** Relations of the same (skill × Agent) that would conflict with enabling in `scopeKey`. */
   private conflictRecordsFor(skillId: string, agentId: string, scopeKey: string): ActivationRecord[] {
-    return conflictingRelations(this.state.activations, skillId, agentId, scopeKey);
-  }
-
-  private async restoreRelationsDetailed(
-    skill: SkillView,
-    agent: AgentRuntime,
-    scopeKeys: string[],
-  ): Promise<Map<string, string>> {
-    const failures = new Map<string, string>();
-    for (const oldScope of scopeKeys) {
-      try {
-        const result = await this.enableRelation(skill, agent, oldScope);
-        if (result.blockedMessage) failures.set(oldScope, result.blockedMessage);
-      } catch (error) {
-        failures.set(oldScope, errorMessage(error));
-      }
-    }
-    return failures;
+    return conflictRecordsForWithDeps(this.activationDeps(), skillId, agentId, scopeKey);
   }
 
   private isRelationActive(snapshot: Snapshot, skillId: string, agentId: string, scopeKey: string): boolean {
@@ -813,266 +533,11 @@ export class SkillshelfService {
     input: ActivationRequest,
     options: { recordUndo: boolean },
   ): Promise<ActivationResult> {
-    return this.enqueue(async () => {
-      const snapshotBefore = this.snapshot;
-      if (!snapshotBefore) throw new AppError('INTERNAL', '技能服务尚未就绪。');
-      if (
-        typeof input.skillId !== 'string' ||
-        typeof input.agentId !== 'string' ||
-        typeof input.scopeKey !== 'string' ||
-        typeof input.enabled !== 'boolean' ||
-        (input.replaceConflicts !== undefined && typeof input.replaceConflicts !== 'boolean')
-      ) {
-        throw new AppError('VALIDATION', '激活请求参数不合法。');
-      }
-      const scopeKey = input.scopeKey;
-      if (scopeKey !== SCOPE_GLOBAL && !this.state.workspaces.some((workspace) => workspace.id === scopeKey)) {
-        throw new AppError('NOT_FOUND', '所选工作区不存在，可能已被移除。');
-      }
-      const agent = findAdapter(this.adapters, input.agentId);
-      if (!agent) throw new AppError('NOT_FOUND', '找不到目标 Agent。');
-      if (!isAgentTargetable(agent)) {
-        throw new AppError('VALIDATION', `尚未探测到 ${agent.name} 的根目录，无法作为目标使用。`);
-      }
-      const skill = snapshotBefore.skills.find((item) => item.id === input.skillId);
-      if (!skill) throw new AppError('NOT_FOUND', '技能已不在库存中，请刷新后重试。');
-      const nowIso = isoNow(this.now);
-      const existingRelation = snapshotBefore.activations.find(
-        (item) => item.skillId === skill.id && item.agentId === agent.id && item.scopeKey === scopeKey,
-      );
-      if (input.enabled && !existingRelation) {
-        const eff = snapshotBefore.effective[skill.id]?.[agent.id]?.[scopeKey];
-        if (eff?.visible && eff.status === 'available' && eff.via === 'native') {
-          return {
-            verified: true,
-            outcome: 'active',
-            message: `「${skill.name}」已经在 ${agent.name} · ${this.scopeLabel(scopeKey)} 原位可见，无需再启用。`,
-            snapshot: snapshotBefore,
-          };
-        }
-      }
-      if (input.enabled && !existingRelation && skill.placement === 'in-place' && scopeKey !== skill.ownerScope) {
-        throw new AppError(
-          'VALIDATION',
-          `「${skill.name}」目前原位登记在原位置；要加入原位置以外的范围，请先把它纳入 SkillShelf 受管库。`,
-        );
-      }
-      const conflicts =
-        input.enabled && !existingRelation
-          ? this.conflictRecordsFor(skill.id, agent.id, scopeKey)
-          : [];
-      if (conflicts.length > 0 && !input.replaceConflicts) {
-        const oldLabels = conflicts.map((record) => this.scopeLabel(record.scopeKey)).join('、');
-        const targetLabel = this.scopeLabel(scopeKey);
-        throw new AppError(
-          'CONFLICT',
-          `「${skill.name}」已在${oldLabels}为 ${agent.name} 启用；同一个 Agent 不能同时在全局和工作区使用。请先停用${oldLabels}的 ${agent.name}，或确认后一步停用并在${targetLabel}启用。`,
-          {
-            conflicts: conflicts.map((record) => ({
-              scopeKey: record.scopeKey,
-              scopeLabel: this.scopeLabel(record.scopeKey),
-            })),
-          },
-        );
-      }
-      let changed = false;
-      let blockedMessage: string | undefined;
-      let disableNote: string | undefined;
-      const movedFromScopes: string[] = [];
-      if (input.enabled) {
-        const conflictScopes = conflicts.map((record) => record.scopeKey);
-        let moveError: unknown;
-        let targetBlocked: string | undefined;
-        try {
-          for (const record of conflicts) {
-            await this.disableRelation(skill, agent, record.scopeKey);
-            movedFromScopes.push(record.scopeKey);
-          }
-          const result = await this.enableRelation(skill, agent, scopeKey);
-          if (result.blockedMessage && movedFromScopes.length > 0) {
-            targetBlocked = result.blockedMessage;
-          } else {
-            changed = result.changed || movedFromScopes.length > 0;
-            blockedMessage = result.blockedMessage;
-          }
-        } catch (error) {
-          moveError = error;
-        }
-        if (targetBlocked || moveError) {
-          const movedScopes = [...movedFromScopes];
-          movedFromScopes.length = 0;
-          changed = false;
-          const targetFailure = targetBlocked ?? (moveError ? errorMessage(moveError) : '新范围启用失败');
-          if (conflictScopes.length === 0) {
-            if (targetBlocked) blockedMessage = targetBlocked;
-            else throw moveError;
-          } else {
-            await this.restoreRelationsDetailed(skill, agent, movedScopes);
-            const failureSnapshot = await this.reconcileInternal();
-            const oldLabels = conflictScopes.map((item) => `「${this.scopeLabel(item)}」`).join('、');
-            const unrestored = conflictScopes.filter(
-              (item) =>
-                !this.isRelationActive(failureSnapshot, skill.id, agent.id, item) ||
-                !this.isScopeActuallyActive(failureSnapshot, skill.id, agent.id, item),
-            );
-            if (unrestored.length === 0) {
-              for (const scope of [scopeKey, ...conflictScopes]) {
-                this.resolveIssueByKey(activationIssueKey(skill.id, agent.id, scope), nowIso);
-              }
-              const finalSnapshot = await this.reconcileInternal();
-              return {
-                verified: false,
-                outcome: 'blocked',
-                message: `未能启用「${skill.name}」：${targetFailure}。没有迁移：${oldLabels}仍然可用（已重新核对）。`,
-                snapshot: finalSnapshot,
-              };
-            }
-            const stateText = [scopeKey, ...conflictScopes]
-              .map((item) => `${this.scopeLabel(item)}：${this.isScopeActuallyActive(failureSnapshot, skill.id, agent.id, item) ? '已生效' : '未生效'}`)
-              .join('；');
-            const unrestoredLabels = unrestored.map((item) => `「${this.scopeLabel(item)}」`).join('、');
-            return {
-              verified: false,
-              outcome: 'broken',
-              message: `未能启用「${skill.name}」：${targetFailure}；恢复原范围也失败：${unrestoredLabels}仍未恢复。当前状态：${stateText}。`,
-              snapshot: failureSnapshot,
-            };
-          }
-        }
-      } else {
-        const result = await this.disableRelation(skill, agent, scopeKey);
-        changed = result.changed;
-        disableNote = result.note;
-      }
-      const snapshot = await this.reconcileInternal();
-      const relation = snapshot.activations.find(
-        (item) => item.skillId === skill.id && item.agentId === agent.id && item.scopeKey === scopeKey,
-      );
-      const scope = this.scopeLabel(scopeKey);
-      const movedFromLabels = movedFromScopes.map((item) => `「${this.scopeLabel(item)}」`).join('、');
-      let outcome: ActivationOutcome;
-      let verified: boolean;
-      let message: string;
-      if (input.enabled) {
-        if (relation?.status === 'active') {
-          outcome = 'active';
-          verified = true;
-          message =
-            movedFromScopes.length > 0
-              ? `已将 ${agent.name} 从${movedFromLabels}移到「${scope}」启用「${skill.name}」，原范围的投影已移除。`
-              : changed
-                ? `已为 ${agent.name} 在${scope}启用「${skill.name}」，投影已验证。`
-                : `「${skill.name}」已在 ${agent.name} · ${scope}启用，投影已验证。`;
-        } else if (relation?.status === 'partial') {
-          outcome = 'partial';
-          verified = false;
-          message = `「${skill.name}」部分生效：${relation.message}`;
-        } else if (relation?.status === 'blocked' || blockedMessage) {
-          outcome = 'blocked';
-          verified = false;
-          message = blockedMessage
-            ? `未能启用「${skill.name}」：${blockedMessage}`
-            : relation?.message ?? '目标位置被占用，未能启用。';
-        } else {
-          outcome = 'broken';
-          verified = false;
-          message = relation?.message ?? '启用未通过文件系统验证。';
-        }
-      } else {
-        if (relation) {
-          outcome = relation.status === 'blocked' ? 'blocked' : 'broken';
-          verified = false;
-          message = `停用未完成：${relation.message}`;
-        } else {
-          outcome = 'inactive';
-          verified = true;
-          message = changed
-            ? `已停用「${skill.name}」在 ${agent.name} · ${scope} 的投影。${disableNote ? ` ${disableNote}` : ''}`
-            : `「${skill.name}」在 ${agent.name} · ${scope} 当前未启用。`;
-        }
-      }
-      let undoToken: string | undefined;
-      const undoableMove = movedFromScopes.length === 0 || outcome === 'active';
-      if (options.recordUndo && changed && undoableMove) {
-        undoToken = randomId('undo', 8);
-        this.undoEntries.set(undoToken, {
-          skillId: skill.id,
-          agentId: agent.id,
-          scopeKey,
-          previousEnabled: !input.enabled,
-          ...(movedFromScopes.length > 0 ? { movedFromScopeKeys: [...movedFromScopes] } : {}),
-          createdAt: nowIso,
-        });
-        while (this.undoEntries.size > MAX_UNDO_ENTRIES) {
-          const oldestKey = this.undoEntries.keys().next().value as string | undefined;
-          if (!oldestKey) break;
-          this.undoEntries.delete(oldestKey);
-        }
-      }
-      return {
-        verified,
-        outcome,
-        message,
-        snapshot,
-        ...(undoToken ? { undoToken } : {}),
-      };
-    });
+    return this.enqueue(() => runSetActivation(this.activationDeps(), input, options));
   }
 
   private async undoMovedActivation(entry: UndoEntry): Promise<ActivationResult> {
-    return this.enqueue(async () => {
-      const snapshotBefore = this.snapshot;
-      if (!snapshotBefore) throw new AppError('INTERNAL', '技能服务尚未就绪。');
-      const skill = snapshotBefore.skills.find((item) => item.id === entry.skillId);
-      if (!skill) throw new AppError('NOT_FOUND', '技能已不在库存中，无法撤销。');
-      const agent = findAdapter(this.adapters, entry.agentId);
-      if (!agent) throw new AppError('NOT_FOUND', '找不到目标 Agent，无法撤销。');
-      const oldScopes = entry.movedFromScopeKeys ?? [];
-      await this.disableRelation(skill, agent, entry.scopeKey);
-      const restored: string[] = [];
-      let blockedMessage: string | undefined;
-      for (const oldScope of oldScopes) {
-        const result = await this.enableRelation(skill, agent, oldScope).catch((error) => ({
-          changed: false,
-          blockedMessage: errorMessage(error),
-        }));
-        if (result.blockedMessage) {
-          blockedMessage = result.blockedMessage;
-          break;
-        }
-        restored.push(oldScope);
-      }
-      if (blockedMessage) {
-        for (const scope of restored) {
-          await this.disableRelation(skill, agent, scope).catch(() => undefined);
-        }
-        await this.enableRelation(skill, agent, entry.scopeKey).catch(() => undefined);
-        const snapshot = await this.reconcileInternal();
-        return {
-          verified: false,
-          outcome: 'blocked',
-          message: `无法撤销：${blockedMessage}`,
-          snapshot,
-        };
-      }
-      const snapshot = await this.reconcileInternal();
-      const relations = snapshot.activations.filter(
-        (item) => item.skillId === skill.id && item.agentId === agent.id,
-      );
-      const ok =
-        oldScopes.every((scope) => relations.some((item) => item.scopeKey === scope && item.status === 'active')) &&
-        !relations.some((item) => item.scopeKey === entry.scopeKey);
-      return {
-        verified: ok,
-        outcome: ok ? 'active' : 'broken',
-        message: ok
-          ? `已撤销：${agent.name} 在「${skill.name}」的启用范围恢复到${oldScopes
-              .map((scope) => `「${this.scopeLabel(scope)}」`)
-              .join('、')}。`
-          : '撤销后状态异常，请打开详情查看。',
-        snapshot,
-      };
-    });
+    return this.enqueue(() => runUndoMovedActivation(this.activationDeps(), entry));
   }
 
   async undo(input: { undoToken: string }): Promise<ActivationResult> {
