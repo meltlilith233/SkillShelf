@@ -22,7 +22,7 @@ npm ci
 | `npm run build` | `electron-vite build` → `out/`（main/preload/renderer） |
 | `npm run lint` | ESLint（源码、测试、脚本） |
 | `npm run typecheck` | `tsc --noEmit`，含 renderer 与 E2E 类型 |
-| `npm run test` | Vitest 单元 + 集成（170 个测试）；`npm run test:watch` 监听 |
+| `npm run test` | Vitest 单元 + 集成（181 个测试）；`npm run test:watch` 监听 |
 | `npm run test:e2e` | 构建后用 Playwright `_electron` 跑真实 Electron E2E |
 | `npm run verify` | `lint → typecheck → test → test:e2e`；提交前的最小完整门禁 |
 | `npm run benchmark` | 500 技能/5 Agent 的启动与搜索实测，输出 JSON |
