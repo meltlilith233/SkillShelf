@@ -19,7 +19,6 @@ import type {
   InstallSourceRequest,
   InstallSourceResult,
   InstallSourceSkillsRequest,
-  Issue,
   MutationResult,
   RefreshResult,
   RefreshTrigger,
@@ -63,11 +62,8 @@ import {
   type UndoEntry,
 } from './activation/operations';
 import {
-  ensureMirror,
   installSource as installSourceWithDeps,
   installSourceSkills as installSourceSkillsWithDeps,
-  mirrorDirFor,
-  parsedForSource,
   previewSource as previewSourceWithDeps,
   refreshAll as refreshAllWithDeps,
   refreshSource as refreshSourceWithDeps,
@@ -84,27 +80,25 @@ import {
   runUpdateSettings,
   type WorkspaceDeps,
 } from './workspace/operations';
-import { AppError, errorMessage } from './errors';
+import { AppError } from './errors';
 import {
   ensureDir,
-  pathExists,
-  publishSkillHome,
   removeDirectoryLink,
-  removeManagedHome,
 } from './fs-ops';
-import { applyRelocationPlan, rollbackRelocationPlan, type RelocationStep } from './relocation-sequence';
+import {
+  runResolveIssue,
+  type IssueActionDeps,
+} from './issue-actions/operations';
+import { rollbackRelocationPlan, type RelocationStep } from './relocation-sequence';
 import {
   activationIssueKey,
   resolveIssueByKey as resolveIssueByKeyInState,
-  skillIssueKey,
-  sourceIssueKey,
   upsertIssue as upsertIssueInState,
   type IssueInput,
 } from './issues';
 import { SCOPE_GLOBAL } from './scan/claims';
 import { addActivationTarget as addActivationTargetToState, type ActivationTargetParams } from './scan/activation-targets';
 import { localDirViews } from './scan/discovery';
-import { inspectPlainDirectory } from './scan/inspection';
 import { reconcileInventory } from './scan/reconcile';
 import { buildSnapshotView } from './snapshot-view';
 import { GitClient } from './git';
@@ -112,17 +106,8 @@ import type { ParsedGithubReference } from './github';
 import {
   defaultLocalDiscoveryDir,
   displayPath,
-  isSameOrInside,
-  isStrictlyInside,
-  localSkillId,
   samePath,
-  workspaceSkillId,
 } from './paths';
-import {
-  buildManifestFromDirectory,
-  type Manifest,
-  type SkillDefinition,
-} from './skills';
 import {
   defaultState,
   loadConfig,
@@ -131,10 +116,11 @@ import {
   type ConfigState,
 } from './store';
 import {
-  inspectUpstreamSkill,
-  loadUpstreamSkillContents,
-  UpstreamSkillError,
-} from './upstream';
+  runDeleteTrashEntry,
+  runEmptyTrash,
+  runRestoreTrashEntry,
+  type TrashDeps,
+} from './trash/operations';
 
 export interface ServiceOptions {
   homeDir: string;
@@ -718,429 +704,65 @@ export class SkillshelfService {
     return this.enqueue(() => runRemoveSkills(this.batchDeps(), input));
   }
 
-  private restoredManagedLocation(
-    real: string,
-  ): { kind: 'local'; ownerScope: string } | { kind: 'workspace'; ownerScope: string } | null {
-    if (isStrictlyInside(path.join(this.libraryDir, 'local'), real)) {
-      return { kind: 'local', ownerScope: SCOPE_GLOBAL };
-    }
-    const workspaceRoot = path.join(this.libraryDir, 'workspaces');
-    if (isStrictlyInside(workspaceRoot, real)) {
-      const rel = path.relative(workspaceRoot, real).split(path.sep);
-      if (rel.length >= 2 && rel[0]) return { kind: 'workspace', ownerScope: rel[0] };
-    }
-    return null;
+  /* ---------------------------------------------------------------------- */
+  /* Trash                                                                    */
+  /* ---------------------------------------------------------------------- */
+
+  private trashDeps(): TrashDeps {
+    return {
+      state: this.state,
+      trashDir: this.trashDir,
+      dataDir: this.dataDir,
+      libraryDir: this.libraryDir,
+      now: this.now,
+      display: (input) => this.display(input),
+      enqueue: (operation) => this.enqueue(operation),
+      reconcile: () => this.reconcileInternal(),
+      currentSnapshot: () => this.snapshot,
+      markPendingDirty: () => {
+        this.pendingStateDirty = true;
+      },
+      rollbackRelocations: (moves) => this.rollbackRelocations(moves),
+    };
   }
 
   async restoreTrashEntry(input: RestoreTrashEntryRequest): Promise<MutationResult> {
     this.assertInitialized();
-    if (!input || typeof input.entryId !== 'string' || input.entryId.trim().length === 0) {
-      throw new AppError('VALIDATION', '恢复回收站项目参数不合法。');
-    }
-    return this.enqueue(async () => {
-      const snapshotBefore = this.snapshot;
-      if (!snapshotBefore) throw new AppError('INTERNAL', '技能服务尚未就绪。');
-      const entry = this.state.trash.find((item) => item.id === input.entryId);
-      if (!entry) throw new AppError('NOT_FOUND', '回收站里找不到这一项，可能已被恢复或彻底删除。');
-      interface RestoreTarget {
-        originalHomePath: string;
-        trashPath: string;
-        sourceReal?: string;
-      }
-      const targets: RestoreTarget[] = [
-        { originalHomePath: entry.originalHomePath, trashPath: entry.trashPath },
-        ...(entry.extraCopies ?? []).map((copy) => ({
-          originalHomePath: copy.originalHomePath,
-          trashPath: copy.trashPath,
-        })),
-      ];
-      const trashRootReal = await fs.realpath(this.trashDir).catch(() => path.resolve(this.trashDir));
-      for (const target of targets) {
-        if (!isStrictlyInside(this.trashDir, target.trashPath)) {
-          throw new AppError('FS_ERROR', '回收站项目路径不合法，无法恢复。');
-        }
-        const entryStat = await fs.lstat(target.trashPath).catch(() => null);
-        if (!entryStat || !entryStat.isDirectory()) {
-          throw new AppError('NOT_FOUND', '回收站里的技能目录已不存在，只能彻底删除这项记录。');
-        }
-        const sourceReal = await fs.realpath(target.trashPath).catch(() => null);
-        if (!sourceReal || !isStrictlyInside(trashRootReal, sourceReal)) {
-          throw new AppError('FS_ERROR', '回收站项目目录不在回收站范围内，拒绝恢复。');
-        }
-        target.sourceReal = sourceReal;
-      }
-      if (entry.ownerScope !== SCOPE_GLOBAL && !this.state.workspaces.some((item) => item.id === entry.ownerScope)) {
-        throw new AppError('CONFLICT', '这项技能所属的工作区已移除，无法恢复到技能库；可以彻底删除。');
-      }
-      for (const target of targets) {
-        const existingTarget = await fs.lstat(target.originalHomePath).catch(() => null);
-        if (existingTarget) {
-          throw new AppError(
-            'CONFLICT',
-            `原位置 ${this.display(target.originalHomePath)} 已被占用，请先移走其中的内容后再恢复。`,
-          );
-        }
-      }
-      const conflict = snapshotBefore.skills.find(
-        (item) => item.name === entry.name && item.ownerScope === entry.ownerScope,
-      );
-      if (conflict) {
-        throw new AppError('CONFLICT', `技能库中已有同名技能「${entry.name}」，请先重命名或移除它后再恢复。`);
-      }
-      for (const target of targets) {
-        const parent = path.dirname(target.originalHomePath);
-        const parentStat = await fs.stat(parent).catch(() => null);
-        if (!parentStat || !parentStat.isDirectory()) {
-          if (isSameOrInside(this.dataDir, target.originalHomePath)) await ensureDir(parent);
-          else throw new AppError('CONFLICT', `原目录 ${this.display(parent)} 已不存在，无法恢复；可以彻底删除。`);
-        }
-      }
-      const relocation = await applyRelocationPlan(
-        targets.map((target) => ({ sourceDir: target.sourceReal!, targetDir: target.originalHomePath })),
-      );
-      const moved: RestoreTarget[] = targets.slice(0, relocation.completed.length);
-      if (relocation.failure) {
-        const error = relocation.failure.error;
-        const rollbackFailures = await this.rollbackRelocations(
-          moved.map((target) => ({ sourceDir: target.originalHomePath, targetDir: target.sourceReal! })),
-        );
-        if (rollbackFailures.length > 0) {
-          throw new AppError(
-            'FS_ERROR',
-            `恢复未完成：${errorMessage(error)}；部分目录未能放回回收站（${rollbackFailures.join('；')}），请刷新回收站确认后再试。`,
-          );
-        }
-        throw new AppError('FS_ERROR', `恢复未完成：${errorMessage(error)}`);
-      }
-      const nowIso = isoNow(this.now);
-      for (const [index, target] of targets.entries()) {
-        const restoredReal = await fs.realpath(target.originalHomePath).catch(() => target.originalHomePath);
-        const managed = this.restoredManagedLocation(restoredReal);
-        if (!managed) continue;
-        const inspection = await inspectPlainDirectory(restoredReal);
-        if (inspection.kind !== 'skill' || !inspection.definition) continue;
-        const definition = inspection.definition;
-        const invocation = {
-          modelInvocable: definition.invocation.modelInvocable,
-          userInvocable: definition.invocation.userInvocable,
-          note: definition.invocation.note,
-        };
-        const primary = index === 0 && managed.ownerScope === entry.ownerScope;
-        if (managed.kind === 'local') {
-          const naturalId = localSkillId(restoredReal);
-          const recordId = primary ? entry.skillId : naturalId;
-          this.state.localSkills = this.state.localSkills.filter(
-            (item) => item.id !== recordId && !samePath(item.homePath, restoredReal),
-          );
-          this.state.localSkills.push({
-            id: recordId,
-            ...(primary ? {} : { skillId: entry.skillId }),
-            name: definition.name,
-            description: definition.description,
-            homePath: restoredReal,
-            invocation,
-            createdAt: entry.removedAt,
-            updatedAt: nowIso,
-          });
-        } else {
-          const naturalId = workspaceSkillId(managed.ownerScope, restoredReal);
-          const recordId = primary ? entry.skillId : naturalId;
-          this.state.managedWorkspaceSkills = this.state.managedWorkspaceSkills.filter(
-            (item) => item.id !== recordId && !samePath(item.homePath, restoredReal),
-          );
-          this.state.managedWorkspaceSkills.push({
-            id: recordId,
-            ...(primary ? {} : { skillId: entry.skillId }),
-            ownerScope: managed.ownerScope,
-            name: definition.name,
-            description: definition.description,
-            homePath: restoredReal,
-            invocation,
-            createdAt: entry.removedAt,
-            updatedAt: nowIso,
-          });
-        }
-      }
-      this.state.trash = this.state.trash.filter((item) => item.id !== entry.id);
-      this.pendingStateDirty = true;
-      const snapshot = await this.reconcileInternal();
-      const restoredPaths = targets.map((target) => target.originalHomePath);
-      const found = snapshot.skills.find(
-        (item) =>
-          item.name === entry.name &&
-          item.copies.some((copy) => restoredPaths.some((p) => samePath(copy.path, p))),
-      );
-      const shown = this.display(restoredPaths[0]!);
-      const countNote = targets.length > 1 ? `（共 ${targets.length} 个目录）` : '';
-      const message = found
-        ? `已把「${entry.name}」恢复到 ${shown}${countNote}，重新纳入技能库；之前的启用关系不会自动恢复。`
-        : `已把「${entry.name}」的目录恢复到 ${shown}${countNote}，但当前扫描没有在技能库中发现它；请检查后再重新扫描。`;
-      return { snapshot, message };
-    });
+    return runRestoreTrashEntry(this.trashDeps(), input);
   }
 
   async deleteTrashEntry(input: DeleteTrashEntryRequest): Promise<MutationResult> {
     this.assertInitialized();
-    if (!input || typeof input.entryId !== 'string' || input.entryId.trim().length === 0) {
-      throw new AppError('VALIDATION', '删除回收站项目参数不合法。');
-    }
-    return this.enqueue(async () => {
-      const entry = this.state.trash.find((item) => item.id === input.entryId);
-      if (!entry) throw new AppError('NOT_FOUND', '回收站里找不到这一项，可能已被恢复或彻底删除。');
-      const trashPaths = [
-        entry.trashPath,
-        ...(entry.extraCopies?.map((copy) => copy.trashPath) ?? []),
-      ];
-      const trashRootReal = await fs.realpath(this.trashDir).catch(() => path.resolve(this.trashDir));
-      for (const trashPath of trashPaths) {
-        if (!isStrictlyInside(this.trashDir, trashPath)) {
-          throw new AppError('FS_ERROR', '回收站项目路径不合法，拒绝删除。');
-        }
-        const stat = await fs.lstat(trashPath).catch(() => null);
-        if (stat && !stat.isDirectory()) {
-          throw new AppError('FS_ERROR', '回收站项目路径不合法，拒绝删除。');
-        }
-        if (stat) {
-          const entryReal = await fs.realpath(trashPath).catch(() => null);
-          if (!entryReal || !isStrictlyInside(trashRootReal, entryReal)) {
-            throw new AppError('FS_ERROR', '回收站项目路径不合法，拒绝删除。');
-          }
-        }
-      }
-      for (const trashPath of trashPaths) {
-        const stat = await fs.lstat(trashPath).catch(() => null);
-        if (stat) await removeManagedHome(this.trashDir, trashPath);
-      }
-      this.state.trash = this.state.trash.filter((item) => item.id !== entry.id);
-      this.pendingStateDirty = true;
-      const snapshot = await this.reconcileInternal();
-      return { snapshot, message: `已彻底删除「${entry.name}」的回收站目录，无法恢复。` };
-    });
+    return runDeleteTrashEntry(this.trashDeps(), input);
   }
 
   async emptyTrash(): Promise<MutationResult> {
     this.assertInitialized();
-    return this.enqueue(async () => {
-      const entries = [...this.state.trash];
-      if (entries.length === 0) {
-        const snapshot = this.snapshot ?? (await this.reconcileInternal());
-        return { snapshot, message: '回收站已经是空的。' };
-      }
-      const removedIds = new Set<string>();
-      const failedIds = new Set<string>();
-      const failures: string[] = [];
-      for (const entry of entries) {
-        const trashPaths = [
-          entry.trashPath,
-          ...(entry.extraCopies?.map((copy) => copy.trashPath) ?? []),
-        ];
-        if (trashPaths.some((trashPath) => !isStrictlyInside(this.trashDir, trashPath))) {
-          failedIds.add(entry.id);
-          failures.push(`${entry.name}：路径不合法`);
-          continue;
-        }
-        try {
-          const trashRootReal = await fs.realpath(this.trashDir).catch(() => path.resolve(this.trashDir));
-          for (const trashPath of trashPaths) {
-            const stat = await fs.lstat(trashPath).catch(() => null);
-            if (stat && !stat.isDirectory()) {
-              throw new AppError('FS_ERROR', '路径不合法');
-            }
-            if (stat) {
-              const entryReal = await fs.realpath(trashPath).catch(() => null);
-              if (!entryReal || !isStrictlyInside(trashRootReal, entryReal)) {
-                throw new AppError('FS_ERROR', '路径不合法');
-              }
-            }
-          }
-          for (const trashPath of trashPaths) {
-            const stat = await fs.lstat(trashPath).catch(() => null);
-            if (stat) await removeManagedHome(this.trashDir, trashPath);
-          }
-          removedIds.add(entry.id);
-        } catch (error) {
-          failedIds.add(entry.id);
-          failures.push(`${entry.name}：${errorMessage(error)}`);
-        }
-      }
-      this.state.trash = this.state.trash.filter((item) => !removedIds.has(item.id));
-      this.pendingStateDirty = true;
-      const snapshot = await this.reconcileInternal();
-      return {
-        snapshot,
-        message:
-          failedIds.size === 0
-            ? `已清空回收站，彻底删除 ${removedIds.size} 项。`
-            : `已彻底删除 ${removedIds.size} 项；${failedIds.size} 项未能删除：${failures.join('；')}`,
-      };
-    });
+    return runEmptyTrash(this.trashDeps());
   }
 
   /* ---------------------------------------------------------------------- */
   /* Issue actions                                                            */
   /* ---------------------------------------------------------------------- */
 
-  private async keepLocalForIssue(issue: Issue): Promise<MutationResult> {
-    return this.enqueue(async () => {
-      const nowIso = isoNow(this.now);
-      const current = this.state.issues.find((item) => item.id === issue.id);
-      if (!current || current.status !== 'open') {
-        throw new AppError('CONFLICT', '该待处理项已经解决。');
-      }
-      const record = this.state.remoteSkills.find((item) => item.id === issue.skillId);
-      if (!record) throw new AppError('NOT_FOUND', '找不到对应的远端技能记录。');
-      let manifest: Manifest;
-      try {
-        manifest = await buildManifestFromDirectory(record.homePath);
-      } catch (error) {
-        throw new AppError(
-          'FS_ERROR',
-          `无法读取本地本体，不能保留本地改动：${errorMessage(error)}。如果本体目录缺失，请采用上游版本。`,
-        );
-      }
-      if (!manifest.some((entry) => entry.path === 'SKILL.md')) {
-        throw new AppError('FS_ERROR', '本地本体缺少 SKILL.md，无法保留；请采用上游版本恢复。');
-      }
-      record.manifest = manifest;
-      record.localOverride = true;
-      record.lastError = undefined;
-      record.pendingUpstreamCommit = undefined;
-      record.upstreamRemoved = false;
-      record.status = 'local-retained';
-      record.statusDetail = '已保留本地改动；自动更新已暂停。';
-      record.lastCheckedAt = nowIso;
-      record.updatedAt = nowIso;
-      this.pendingStateDirty = true;
-      this.resolveIssueByKey(skillIssueKey(record.id), nowIso);
-      const snapshot = await this.reconcileInternal();
-      return {
-        snapshot,
-        message: `已保留「${record.name}」的本地改动；该技能将暂停自动更新，不再被上游覆盖。`,
-      };
-    });
-  }
-
-  private async adoptUpstreamForIssue(issue: Issue): Promise<MutationResult> {
-    if (!issue.skillId) throw new AppError('VALIDATION', '该待处理项没有关联技能。');
-    const record0 = this.state.remoteSkills.find((item) => item.id === issue.skillId);
-    if (!record0) throw new AppError('NOT_FOUND', '找不到对应的远端技能记录。');
-    const source0 = this.state.sources.find((item) => item.id === record0.sourceId);
-    if (!source0) throw new AppError('NOT_FOUND', '找不到对应的远端来源。');
-    const deps = this.sourceDeps();
-    const parsed = parsedForSource(source0);
-    const mirrorDir = mirrorDirFor(deps, parsed);
-    let fetchError: unknown = null;
-    try {
-      await ensureMirror(deps, parsed);
-    } catch (error) {
-      fetchError = error;
-    }
-
-    let commit: string;
-    let resolvedRef: string;
-    let contents: Awaited<ReturnType<typeof loadUpstreamSkillContents>>;
-    let upstreamDefinition: SkillDefinition | undefined;
-    try {
-      const hasCache = await pathExists(path.join(mirrorDir, 'HEAD'));
-      if (!hasCache) throw fetchError ?? new AppError('GIT_FAILED', '本地没有可用的仓库缓存。');
-      if (fetchError) {
-        const cached = source0.lastCommit ?? record0.appliedCommit;
-        commit = await this.git.resolveCommit(mirrorDir, cached);
-        resolvedRef = source0.resolvedRef;
-      } else {
-        const head = await this.git.headRef(mirrorDir);
-        commit = await this.git.resolveCommit(mirrorDir, source0.ref);
-        resolvedRef = source0.ref ?? head ?? source0.resolvedRef;
-      }
-      const tree = await this.git.listTree(mirrorDir, commit);
-      const upstream = await inspectUpstreamSkill(this.git, mirrorDir, tree, record0.pathInSource);
-      if (upstream.definition.name !== record0.name) {
-        throw new UpstreamSkillError('missing', '上游同路径的技能名已经变化。');
-      }
-      upstreamDefinition = upstream.definition;
-      contents = await loadUpstreamSkillContents(this.git, mirrorDir, upstream);
-    } catch (error) {
-      if (error instanceof UpstreamSkillError && error.reason === 'missing') {
-        await this.enqueue(async () => {
-          const rec = this.state.remoteSkills.find((item) => item.id === record0.id);
-          if (rec) {
-            rec.upstreamRemoved = true;
-            rec.pendingUpstreamCommit = undefined;
-            rec.lastError = undefined;
-            rec.lastCheckedAt = isoNow(this.now);
-            rec.status = 'upstream-removed';
-            rec.statusDetail = '上游已不再提供该技能；本地版本已保留，不会自动删除。';
-            this.pendingStateDirty = true;
-          }
-          await this.reconcileInternal();
-        });
-        throw new AppError('NOT_FOUND', '上游已不再提供这个技能，无法采用上游版本；本地内容保持不变。');
-      }
-      if (fetchError) throw fetchError;
-      throw new AppError('GIT_FAILED', `无法采用上游版本：${errorMessage(error)}`);
-    }
-
-    return this.enqueue(async () => {
-      const record = this.state.remoteSkills.find((item) => item.id === record0.id);
-      const source = this.state.sources.find((item) => item.id === source0.id);
-      if (!record || !source) throw new AppError('NOT_FOUND', '来源或技能已被移除，无法采用上游版本。');
-      const nowIso = isoNow(this.now);
-      await publishSkillHome(this.libraryDir, record.homePath, contents.files, contents.manifest);
-      record.manifest = contents.manifest;
-      if (upstreamDefinition) {
-        record.description = upstreamDefinition.description;
-        record.invocation = {
-          modelInvocable: upstreamDefinition.invocation.modelInvocable,
-          userInvocable: upstreamDefinition.invocation.userInvocable,
-          note: upstreamDefinition.invocation.note,
-        };
-      }
-      record.appliedCommit = commit;
-      record.updatedAt = nowIso;
-      record.lastCheckedAt = nowIso;
-      record.lastError = undefined;
-      record.upstreamRemoved = false;
-      record.pendingUpstreamCommit = undefined;
-      record.localOverride = false;
-      record.status = 'ready';
-      record.statusDetail = undefined;
-      source.lastCommit = commit;
-      source.resolvedRef = resolvedRef;
-      source.lastCheckedAt = nowIso;
-      source.lastRefreshedAt = nowIso;
-      source.lastStatus = 'ok';
-      source.lastError = undefined;
-      this.resolveIssueByKey(sourceIssueKey(source.id), nowIso);
-      this.state.lastRefreshAt = nowIso;
-      this.pendingStateDirty = true;
-      const snapshot = await this.reconcileInternal();
-      return {
-        snapshot,
-        message: fetchError
-          ? '无法连接远端，已采用本地缓存的最近上游版本，本地改动已被覆盖。'
-          : '已采用上游版本，本地改动已被覆盖。',
-      };
-    });
+  private issueActionDeps(): IssueActionDeps {
+    return {
+      state: this.state,
+      libraryDir: this.libraryDir,
+      now: this.now,
+      enqueue: (operation) => this.enqueue(operation),
+      reconcile: () => this.reconcileInternal(),
+      runRefreshJob: (job) => this.runRefreshJob(job),
+      sourceDeps: () => this.sourceDeps(),
+      markPendingDirty: () => {
+        this.pendingStateDirty = true;
+      },
+      resolveIssueByKey: (key, nowIso) => this.resolveIssueByKey(key, nowIso),
+    };
   }
 
   async resolveIssue(input: ResolveIssueRequest): Promise<MutationResult> {
     this.assertInitialized();
-    if (!input || typeof input.issueId !== 'string' || typeof input.action !== 'string') {
-      throw new AppError('VALIDATION', '待处理项操作参数不合法。');
-    }
-    const issue = this.state.issues.find((item) => item.id === input.issueId);
-    if (!issue) throw new AppError('NOT_FOUND', '待处理项不存在或已被清理。');
-    if (issue.status !== 'open') throw new AppError('CONFLICT', '该待处理项已经解决。');
-    const action = issue.actions.find((item) => item.id === input.action);
-    if (!action) throw new AppError('VALIDATION', '该操作不适用于这个待处理项，请刷新后重试。');
-
-    switch (action.id) {
-      case 'keep-local':
-        return this.keepLocalForIssue(issue);
-      case 'adopt-upstream':
-        return this.runRefreshJob(() => this.adoptUpstreamForIssue(issue));
-      default:
-        throw new AppError('VALIDATION', '未知的待处理项操作。');
-    }
+    return runResolveIssue(this.issueActionDeps(), input);
   }
 }
