@@ -28,11 +28,6 @@ import type {
   AdoptSkillRequest,
   AdoptSkillResult,
   ConvertedProjectionView,
-  EffectiveCell,
-  EffectiveIndex,
-  EffectivePresence,
-  EffectiveStatus,
-  EffectiveVia,
   InstallSourceRequest,
   InstallSourceResult,
   InstallSourceSkillsRequest,
@@ -55,7 +50,6 @@ import type {
   RestoreTrashEntryRequest,
   DeleteTrashEntryRequest,
   SkillCopyView,
-  SkillStatus,
   SkillView,
   Snapshot,
   SourceCandidate,
@@ -89,7 +83,7 @@ import {
   type RootRuntime,
 } from './adapters';
 import { CompensationStack } from './compensation';
-import { copyRecordRowId, selectPrimaryCopy } from './copy-model';
+import { copyRecordRowId } from './copy-model';
 import { AppError, errorMessage } from './errors';
 import {
   classifyLinkTarget,
@@ -103,6 +97,23 @@ import {
   type UpstreamWriteFile,
 } from './fs-ops';
 import { applyRelocationPlan, rollbackRelocationPlan, type RelocationStep } from './relocation-sequence';
+import {
+  addClaimCopy,
+  findClaimCopy,
+  makeClaimCopy,
+  managedWorkspaceRowIds,
+  normalizeClaimCopies,
+  SCOPE_GLOBAL,
+  statusLabel,
+  type Claim,
+} from './scan/claims';
+import { computeEffective } from './scan/effective';
+import {
+  inspectLinkedDirectory,
+  inspectPlainDirectory,
+  loadRootEntries,
+  type RootEntryInfo,
+} from './scan/inspection';
 import { buildSnapshotView, dateSortDesc } from './snapshot-view';
 import { GitClient, type GitTreeEntry } from './git';
 import {
@@ -133,8 +144,6 @@ import {
   buildManifestFromDirectory,
   diffManifests,
   manifestEquals,
-  readSkillDefinition,
-  SkillValidationError,
   type Manifest,
   type SkillDefinition,
 } from './skills';
@@ -173,58 +182,6 @@ export interface ServiceOptions {
   platform?: NodeJS.Platform;
 }
 
-interface ClaimCopy {
-  /** Current physical directory of this copy (real path when local). */
-  homePath: string;
-  homeRealPath: string;
-  /** True when the directory lives in SkillShelf's managed library. */
-  managed: boolean;
-  /** Original directory a managed copy was moved out of. */
-  originPath?: string;
-  /** Record in `localSkills` / `managedWorkspaceSkills` holding this copy. */
-  recordId?: string;
-  definition: SkillDefinition;
-  updatedAt: string;
-}
-
-interface Claim {
-  id: string;
-  name: string;
-  description: string;
-  origin: 'remote' | 'local';
-  /** `'global'` or the owning workspace id. */
-  ownerScope: string;
-  /** Primary copy fields; mirrors `copies[0]` after normalization. */
-  homePath: string;
-  homeRealPath: string;
-  definition: SkillDefinition;
-  updatedAt: string;
-  remote?: {
-    record: RemoteSkillRecord;
-    source?: RemoteSourceRecord;
-  };
-  /** Every physical directory of this skill; the primary copy comes first after normalization. */
-  copies: ClaimCopy[];
-  status: SkillStatus;
-  statusLabel: string;
-  statusDetail?: string;
-  /** True when the Home lives in SkillShelf's library (or is a remote copy); false when discovered in place. */
-  managed?: boolean;
-}
-
-interface RootEntryInfo {
-  name: string;
-  path: string;
-  isSymbolicLink: boolean;
-  isDirectory: boolean;
-}
-
-interface DirInspection {
-  kind: 'missing' | 'skill' | 'invalid' | 'not-directory';
-  definition?: SkillDefinition;
-  reason?: string;
-}
-
 interface UndoEntry {
   skillId: string;
   agentId: string;
@@ -261,28 +218,10 @@ interface AdoptedCopyInfo {
   managedHomeDisplayPath: string;
 }
 
-const SCOPE_GLOBAL = 'global';
 const MAX_UNDO_ENTRIES = 20;
 
 function isoNow(now: () => Date): string {
   return now().toISOString();
-}
-
-function statusLabel(status: SkillStatus): string {
-  switch (status) {
-    case 'ready':
-      return '已就绪';
-    case 'drifted':
-      return '本地有改动';
-    case 'conflict':
-      return '与上游冲突';
-    case 'update-failed':
-      return '更新失败';
-    case 'upstream-removed':
-      return '上游已移除';
-    case 'local-retained':
-      return '已保留本地';
-  }
 }
 
 function activationIssueKey(skillId: string, agentId: string, scopeKey: string): string {
@@ -471,66 +410,6 @@ export class SkillshelfService {
     throw new AppError('CONFLICT', `受管库里没有可用的位置存放「${name}」的副本。`);
   }
 
-  private makeClaimCopy(claim: Claim, overrides?: Partial<ClaimCopy>): ClaimCopy {
-    const definition = overrides?.definition ?? claim.definition;
-    return {
-      homePath: overrides?.homePath ?? claim.homePath,
-      homeRealPath: overrides?.homeRealPath ?? claim.homeRealPath,
-      managed: overrides?.managed ?? Boolean(claim.managed),
-      ...(overrides?.originPath ? { originPath: overrides.originPath } : {}),
-      ...(overrides?.recordId ? { recordId: overrides.recordId } : {}),
-      definition,
-      updatedAt: overrides?.updatedAt ?? claim.updatedAt,
-    };
-  }
-
-  private addClaimCopy(claim: Claim, copy: ClaimCopy): boolean {
-    if (
-      claim.copies.some(
-        (item) =>
-          samePath(item.homeRealPath, copy.homeRealPath) || Boolean(copy.recordId && item.recordId === copy.recordId),
-      )
-    ) {
-      return false;
-    }
-    claim.copies.push(copy);
-    return true;
-  }
-
-  private findClaimCopy(claim: Claim, target: string): ClaimCopy | undefined {
-    return claim.copies.find((copy) => samePath(copy.homePath, target) || samePath(copy.homeRealPath, target));
-  }
-
-  /**
-   * Keep the primary copy stable: a managed record whose id is the skill row id
-   * stays primary; otherwise the first in-place directory does.
-   */
-  private normalizeClaimCopies(claim: Claim): void {
-    if (claim.copies.length === 0) return;
-    const primary = selectPrimaryCopy(claim.copies, claim.id) ?? claim.copies[0]!;
-    claim.copies = [primary, ...claim.copies.filter((copy) => copy !== primary)];
-    claim.homePath = primary.homePath;
-    claim.homeRealPath = primary.homeRealPath;
-    claim.description = primary.definition.description;
-    claim.definition = primary.definition;
-    claim.updatedAt = primary.updatedAt;
-    claim.managed = Boolean(claim.remote) || primary.managed;
-  }
-
-  /**
-   * Workspace skill row ids stay stable when the first copy moves into the
-   * library and another physical copy remains in the project.
-   */
-  private managedWorkspaceRowIds(): Map<string, string> {
-    const map = new Map<string, string>();
-    for (const record of this.state.managedWorkspaceSkills) {
-      const key = `${record.ownerScope}\u0000${record.name}`;
-      const rowId = copyRecordRowId(record);
-      if (!map.has(key)) map.set(key, rowId);
-    }
-    return map;
-  }
-
   private emitSnapshot(snapshot: Snapshot): void {
     for (const listener of this.listeners) {
       try {
@@ -581,74 +460,6 @@ export class SkillshelfService {
       });
     }
     return views;
-  }
-
-  private async loadRootEntries(rootPath: string, cache: Map<string, Map<string, RootEntryInfo>>): Promise<Map<string, RootEntryInfo>> {
-    const key = pathKey(rootPath);
-    const existing = cache.get(key);
-    if (existing) return existing;
-    const entries = new Map<string, RootEntryInfo>();
-    let dirents;
-    try {
-      dirents = await fs.readdir(rootPath, { withFileTypes: true });
-    } catch {
-      cache.set(key, entries);
-      return entries;
-    }
-    for (const dirent of dirents) {
-      if (!dirent.name || dirent.name.startsWith('.')) continue;
-      const full = path.join(rootPath, dirent.name);
-      let isSymbolicLink = dirent.isSymbolicLink();
-      let isDirectory = dirent.isDirectory();
-      if (!isSymbolicLink && !isDirectory && !dirent.isFile()) {
-        try {
-          const stat = await fs.lstat(full);
-          isSymbolicLink = stat.isSymbolicLink();
-          isDirectory = stat.isDirectory();
-        } catch {
-          continue;
-        }
-      }
-      entries.set(dirent.name, { name: dirent.name, path: full, isSymbolicLink, isDirectory });
-    }
-    cache.set(key, entries);
-    return entries;
-  }
-
-  private async inspectLinkedDirectory(targetPath: string): Promise<DirInspection> {
-    let real: string;
-    try {
-      const stat = await fs.stat(targetPath);
-      if (!stat.isDirectory()) return { kind: 'not-directory', reason: '目标不是目录。' };
-      real = await fs.realpath(targetPath);
-    } catch {
-      return { kind: 'missing', reason: '链接目标不存在。' };
-    }
-    try {
-      const definition = await readSkillDefinition(path.join(real, 'SKILL.md'));
-      return { kind: 'skill', definition };
-    } catch (error) {
-      if (error instanceof SkillValidationError) {
-        if (error.message === '缺少 SKILL.md。') return { kind: 'not-directory', reason: '目标目录不含 SKILL.md。' };
-        return { kind: 'invalid', reason: error.message };
-      }
-      return { kind: 'invalid', reason: errorMessage(error) };
-    }
-  }
-
-  private async inspectPlainDirectory(dir: string): Promise<DirInspection> {
-    const skillFile = path.join(dir, 'SKILL.md');
-    const exists = await fs
-      .lstat(skillFile)
-      .then(() => true)
-      .catch(() => false);
-    if (!exists) return { kind: 'not-directory', reason: '目录不含 SKILL.md。' };
-    try {
-      const definition = await readSkillDefinition(skillFile);
-      return { kind: 'skill', definition };
-    } catch (error) {
-      return { kind: 'invalid', reason: errorMessage(error) };
-    }
   }
 
   /** Compute the current status of remote-managed content against its baseline. */
@@ -773,7 +584,7 @@ export class SkillshelfService {
       // Skills physically inside the scanned shared root (e.g. ~/.agents/skills)
       // belong here; links that resolve into a different Agent root do not.
       if (rootPaths.some((root) => isSameOrInside(root, real) && !isSameOrInside(dirReal, root))) return;
-      const inspection = await this.inspectPlainDirectory(real);
+      const inspection = await inspectPlainDirectory(real);
       if (inspection.kind === 'not-directory') return;
       if (inspection.kind === 'invalid' || !inspection.definition) {
         return;
@@ -798,9 +609,9 @@ export class SkillshelfService {
         if (existing.origin === 'local' && existing.ownerScope === SCOPE_GLOBAL) {
           // Another real directory with the same local skill name: a further
           // copy of the same skill row.
-          this.addClaimCopy(
+          addClaimCopy(
             existing,
-            this.makeClaimCopy(existing, { homePath: real, homeRealPath: real, managed: false, definition, updatedAt }),
+            makeClaimCopy(existing, { homePath: real, homeRealPath: real, managed: false, definition, updatedAt }),
           );
           return;
         }
@@ -822,14 +633,14 @@ export class SkillshelfService {
         status: 'ready',
         statusLabel: statusLabel('ready'),
       };
-      claim.copies.push(this.makeClaimCopy(claim, { managed: false }));
+      claim.copies.push(makeClaimCopy(claim, { managed: false }));
       claims.set(claim.name, claim);
       claimsById.set(claim.id, claim);
       void viaLink;
       void manifest;
     };
 
-    const rootSkill = await this.inspectPlainDirectory(dir);
+    const rootSkill = await inspectPlainDirectory(dir);
     if (rootSkill.kind === 'skill' && rootSkill.definition) {
       await consider(dir, false);
       return;
@@ -890,216 +701,6 @@ export class SkillshelfService {
     };
     this.state.localSkills.push(record);
     this.pendingStateDirty = true;
-  }
-
-  private async computeEffective(
-    claims: Claim[],
-    adapters: AgentRuntime[],
-    workspaces: WorkspaceRecord[],
-    activationViews: ActivationView[],
-    rootCache: Map<string, Map<string, RootEntryInfo>>,
-  ): Promise<EffectiveIndex> {
-    const effective: EffectiveIndex = {};
-    const scopeKeys = [SCOPE_GLOBAL, ...workspaces.map((workspace) => workspace.id)];
-    const directoryInspectionCache = new Map<string, DirInspection>();
-    const linkedInspectionCache = new Map<string, DirInspection>();
-    const activationBySkillAgent = new Map<string, ActivationView[]>();
-    for (const view of activationViews) {
-      const key = `${view.skillId}\u0000${view.agentId}`;
-      const list = activationBySkillAgent.get(key);
-      if (list) list.push(view);
-      else activationBySkillAgent.set(key, [view]);
-    }
-
-    const inspectDirectory = async (dir: string): Promise<DirInspection> => {
-      const cached = directoryInspectionCache.get(pathKey(dir));
-      if (cached) return cached;
-      const result = await this.inspectPlainDirectory(dir);
-      directoryInspectionCache.set(pathKey(dir), result);
-      return result;
-    };
-    const inspectLinked = async (targetPath: string): Promise<DirInspection> => {
-      const cached = linkedInspectionCache.get(pathKey(targetPath));
-      if (cached) return cached;
-      const result = await this.inspectLinkedDirectory(targetPath);
-      linkedInspectionCache.set(pathKey(targetPath), result);
-      return result;
-    };
-
-    for (const claim of claims) {
-      const copies = claim.copies;
-      const skillCells: Record<string, Record<string, EffectiveCell>> = {};
-      effective[claim.id] = skillCells;
-      for (const agent of adapters) {
-        const agentCells: Record<string, EffectiveCell> = {};
-        skillCells[agent.id] = agentCells;
-        const relationViews = activationBySkillAgent.get(`${claim.id}\u0000${agent.id}`) ?? [];
-        for (const scopeKey of scopeKeys) {
-          const roots = getRootsForContext(agent, scopeKey, workspaces);
-          const presences: EffectivePresence[] = [];
-          for (const root of roots) {
-            const entries = await this.loadRootEntries(root.rootPath, rootCache);
-            const entry = entries.get(claim.name);
-            if (!entry) continue;
-            const base = {
-              path: entry.path,
-              displayPath: this.display(entry.path),
-              rootPath: root.rootPath,
-              rootTemplate: root.template,
-              rootLabel: root.label,
-              rootScope: root.rootScope,
-              workspaceId: root.workspaceId,
-              rank: root.rank,
-              matchesHome: false,
-            } as const;
-            if (entry.isSymbolicLink) {
-              let real: string | null = null;
-              try {
-                real = await fs.realpath(entry.path);
-              } catch {
-                real = null;
-              }
-              if (!real) {
-                presences.push({ ...base, kind: 'broken-link', detail: '链接目标不存在。' });
-                continue;
-              }
-              const matchedCopy = copies.find((copy) => samePath(real, copy.homeRealPath));
-              if (matchedCopy) {
-                presences.push({
-                  ...base,
-                  kind: 'projection',
-                  matchesHome: true,
-                  matchedCopyPath: matchedCopy.homePath,
-                });
-                continue;
-              }
-              let targetStat;
-              try {
-                targetStat = await fs.stat(real);
-              } catch {
-                targetStat = null;
-              }
-              if (!targetStat || !targetStat.isDirectory()) {
-                presences.push({ ...base, kind: 'blocker', detail: '同名链接指向的不是目录。' });
-                continue;
-              }
-              const inspection = await inspectLinked(entry.path);
-              if (inspection.kind === 'skill') {
-                presences.push({
-                  ...base,
-                  kind: 'unmanaged-skill',
-                  occupantName: inspection.definition?.name,
-                  detail: `同名链接指向其他位置：${this.display(real)}`,
-                });
-              } else if (inspection.kind === 'invalid') {
-                presences.push({
-                  ...base,
-                  kind: 'blocker',
-                  detail: `同名链接指向无效技能：${inspection.reason ?? 'SKILL.md 不合法'}`,
-                });
-              } else {
-                presences.push({
-                  ...base,
-                  kind: 'blocker',
-                  detail: inspection.reason ?? '同名链接指向不可用的目录。',
-                });
-              }
-            } else if (entry.isDirectory) {
-              const matchedCopy = copies.find(
-                (copy) => samePath(entry.path, copy.homeRealPath) || samePath(entry.path, copy.homePath),
-              );
-              if (matchedCopy) {
-                presences.push({
-                  ...base,
-                  kind: 'native',
-                  matchesHome: true,
-                  matchedCopyPath: matchedCopy.homePath,
-                });
-                continue;
-              }
-              const inspection = await inspectDirectory(entry.path);
-              if (inspection.kind === 'skill') {
-                presences.push({
-                  ...base,
-                  kind: 'unmanaged-skill',
-                  occupantName: inspection.definition?.name,
-                  detail: `同名目录（未纳管）：${this.display(entry.path)}`,
-                });
-              } else if (inspection.kind === 'invalid') {
-                presences.push({
-                  ...base,
-                  kind: 'blocker',
-                  detail: `同名目录不是合法技能：${inspection.reason ?? 'SKILL.md 不合法'}`,
-                });
-              } else {
-                presences.push({ ...base, kind: 'blocker', detail: '同名目录不含 SKILL.md，占用了启用位置。' });
-              }
-            } else {
-              presences.push({ ...base, kind: 'blocker', detail: '同名文件占用了启用位置。' });
-            }
-          }
-          const winner = presences.find(
-            (presence) =>
-              presence.kind === 'projection' ||
-              presence.kind === 'native' ||
-              presence.kind === 'unmanaged-skill',
-          );
-          const blockers = presences.filter(
-            (presence) => presence.kind === 'blocker' || presence.kind === 'broken-link',
-          );
-          let visible = false;
-          let status: EffectiveStatus = 'not-visible';
-          let via: EffectiveVia = 'none';
-          let note = '';
-          let shadowedBy: EffectivePresence | undefined;
-
-          if (winner?.matchesHome) {
-            visible = true;
-            status = 'available';
-            via = winner.kind === 'native' ? 'native' : winner.rootScope === 'global' ? 'global' : 'workspace';
-            if (via === 'global') {
-              note = scopeKey === SCOPE_GLOBAL ? '全局投影已验证，对所有工作区生效。' : '由全局投影生效，作用于所有工作区。';
-            } else if (via === 'workspace') {
-              note = '由本工作区的项目级投影生效。';
-            } else {
-              note = '技能本体直接位于该 Agent 的扫描根目录中（原生可见）。';
-            }
-          } else if (winner) {
-            status = 'shadowed';
-            via = 'other';
-            shadowedBy = winner;
-            note = `${agent.name} 会先读取自己目录里的同名技能 ${claim.name}（${winner.displayPath}）。SkillShelf 里的 ${claim.name}（${this.display(claim.homePath)}）在 ${agent.name} 里不会生效。要让 SkillShelf 里的 ${claim.name} 生效，请先把 ${winner.displayPath} 改名或移走。`;
-          } else {
-            const relevant = relationViews.filter((view) =>
-              scopeKey === SCOPE_GLOBAL
-                ? view.scopeKey === SCOPE_GLOBAL
-                : view.scopeKey === scopeKey || view.scopeKey === SCOPE_GLOBAL,
-            );
-            const unhealthy = relevant.some((view) => view.status !== 'active');
-            if (unhealthy) {
-              status = 'inconsistent';
-              note = '已记录的启用链接被占用或被替换；可以点“重试投影”重新建立。';
-            } else if (blockers.length > 0) {
-              status = 'blocked';
-              note = `无法启用：${blockers[0]!.displayPath} 已被占用（${blockers[0]!.detail ?? '同名项占位'}）。要让 SkillShelf 里的 ${claim.name}（${this.display(claim.homePath)}）生效，请先把 ${blockers[0]!.displayPath} 改名或移走。`;
-            } else {
-              status = 'not-visible';
-              note = scopeKey === SCOPE_GLOBAL ? '未在全局启用。' : '未在此工作区启用。';
-            }
-          }
-          agentCells[scopeKey] = {
-            visible,
-            status,
-            via,
-            ...(winner ? { winner } : {}),
-            ...(shadowedBy ? { shadowedBy } : {}),
-            presences,
-            note,
-          };
-        }
-      }
-    }
-    return effective;
   }
 
   private upsertIssue(
@@ -1311,7 +912,7 @@ export class SkillshelfService {
         statusDetail: record.statusDetail,
         managed: true,
       };
-      claim.copies.push(this.makeClaimCopy(claim, { managed: true }));
+      claim.copies.push(makeClaimCopy(claim, { managed: true }));
       claims.set(claim.name, claim);
       claimsById.set(claim.id, claim);
     }
@@ -1326,7 +927,7 @@ export class SkillshelfService {
         dirty.value = true;
         continue;
       }
-      const inspection = await this.inspectPlainDirectory(real);
+      const inspection = await inspectPlainDirectory(real);
       if (inspection.kind !== 'skill' || !inspection.definition) {
         this.state.localSkills = this.state.localSkills.filter((item) => item.id !== localRecord.id);
         dirty.value = true;
@@ -1342,9 +943,9 @@ export class SkillshelfService {
         if (existing.copies.some((copy) => samePath(copy.homeRealPath, real))) continue;
         const rowKey = copyRecordRowId(localRecord);
         if (existing.id === rowKey || claimsById.get(rowKey) === existing) {
-          this.addClaimCopy(
+          addClaimCopy(
             existing,
-            this.makeClaimCopy(existing, {
+            makeClaimCopy(existing, {
               homePath: real,
               homeRealPath: real,
               managed: true,
@@ -1374,7 +975,7 @@ export class SkillshelfService {
         managed: true,
       };
       claim.copies.push(
-        this.makeClaimCopy(claim, {
+        makeClaimCopy(claim, {
           managed: true,
           definition,
           updatedAt: localRecord.updatedAt,
@@ -1413,7 +1014,7 @@ export class SkillshelfService {
     // to stop or re-scope them.
     for (const occurrence of occurrences) {
       if (occurrence.scopeKey !== SCOPE_GLOBAL) continue;
-      const entries = await this.loadRootEntries(occurrence.root.rootPath, rootCache);
+      const entries = await loadRootEntries(occurrence.root.rootPath, rootCache);
       const sortedEntries = [...entries.values()].sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of sortedEntries) {
         if (entry.isSymbolicLink || !entry.isDirectory) continue;
@@ -1421,7 +1022,7 @@ export class SkillshelfService {
         const existing = claims.get(entry.name);
         if (existing && existing.origin === 'remote') continue;
         if (existing && existing.copies.some((copy) => samePath(copy.homeRealPath, real))) continue;
-        const inspection = await this.inspectPlainDirectory(real);
+        const inspection = await inspectPlainDirectory(real);
         if (inspection.kind === 'not-directory') continue;
         if (inspection.kind === 'invalid' || !inspection.definition) {
           continue;
@@ -1440,9 +1041,9 @@ export class SkillshelfService {
         }
         if (existing) {
           if (existing.ownerScope === SCOPE_GLOBAL && existing.origin === 'local') {
-            this.addClaimCopy(
+            addClaimCopy(
               existing,
-              this.makeClaimCopy(existing, {
+              makeClaimCopy(existing, {
                 homePath: real,
                 homeRealPath: real,
                 managed: false,
@@ -1468,7 +1069,7 @@ export class SkillshelfService {
             status: 'ready',
           statusLabel: statusLabel('ready'),
         };
-        claim.copies.push(this.makeClaimCopy(claim, { managed: false }));
+        claim.copies.push(makeClaimCopy(claim, { managed: false }));
         claims.set(claim.name, claim);
         claimsById.set(claim.id, claim);
       }
@@ -1477,12 +1078,12 @@ export class SkillshelfService {
     // 3b. Workspace roots are indexed read-only: a real skill directory stays
     // where it is and becomes a skill owned by that workspace. Nothing is moved,
     // copied into the library, or linked on registration.
-    const managedWorkspaceRowIds = this.managedWorkspaceRowIds();
+    const workspaceRowIds = managedWorkspaceRowIds(this.state.managedWorkspaceSkills);
     for (const occurrence of occurrences) {
       if (occurrence.scopeKey === SCOPE_GLOBAL) continue;
       const workspaceId = occurrence.scopeKey;
       const ownerClaims = workspaceClaimsFor(workspaceId);
-      const entries = await this.loadRootEntries(occurrence.root.rootPath, rootCache);
+      const entries = await loadRootEntries(occurrence.root.rootPath, rootCache);
       const sortedEntries = [...entries.values()].sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of sortedEntries) {
         if (entry.isSymbolicLink || !entry.isDirectory) continue;
@@ -1493,7 +1094,7 @@ export class SkillshelfService {
         if (ownerClaims.has(entry.name)) {
           const owner = ownerClaims.get(entry.name)!;
           if (owner.copies.some((copy) => samePath(copy.homeRealPath, real))) continue;
-          const inspection = await this.inspectPlainDirectory(real);
+          const inspection = await inspectPlainDirectory(real);
           if (inspection.kind === 'skill' && inspection.definition?.name === entry.name) {
             let updatedAt = nowIso;
             try {
@@ -1502,9 +1103,9 @@ export class SkillshelfService {
             } catch {
               // keep scan timestamp
             }
-            this.addClaimCopy(
+            addClaimCopy(
               owner,
-              this.makeClaimCopy(owner, {
+              makeClaimCopy(owner, {
                 homePath: real,
                 homeRealPath: real,
                 managed: false,
@@ -1515,7 +1116,7 @@ export class SkillshelfService {
           }
           continue;
         }
-        const inspection = await this.inspectPlainDirectory(real);
+        const inspection = await inspectPlainDirectory(real);
         if (inspection.kind === 'not-directory') continue;
         if (inspection.kind === 'invalid' || !inspection.definition) {
           continue;
@@ -1531,7 +1132,7 @@ export class SkillshelfService {
         } catch {
           // keep scan timestamp
         }
-        const rowId = managedWorkspaceRowIds.get(`${workspaceId}\u0000${definition.name}`);
+        const rowId = workspaceRowIds.get(`${workspaceId}\u0000${definition.name}`);
         const id = rowId ?? workspaceSkillId(workspaceId, real);
         const claim: Claim = {
           id,
@@ -1547,7 +1148,7 @@ export class SkillshelfService {
             status: 'ready',
           statusLabel: statusLabel('ready'),
         };
-        claim.copies.push(this.makeClaimCopy(claim, { managed: false }));
+        claim.copies.push(makeClaimCopy(claim, { managed: false }));
         ownerClaims.set(claim.name, claim);
         claimsById.set(claim.id, claim);
       }
@@ -1573,7 +1174,7 @@ export class SkillshelfService {
         dropRecord();
         continue;
       }
-      const inspection = await this.inspectPlainDirectory(real);
+      const inspection = await inspectPlainDirectory(real);
       if (inspection.kind !== 'skill' || !inspection.definition || inspection.definition.name !== record.name) {
         dropRecord();
         continue;
@@ -1609,9 +1210,9 @@ export class SkillshelfService {
           record.skillId = existing.id;
           dirty.value = true;
         }
-        this.addClaimCopy(
+        addClaimCopy(
           existing,
-          this.makeClaimCopy(existing, {
+          makeClaimCopy(existing, {
             homePath: real,
             homeRealPath: real,
             managed: true,
@@ -1640,7 +1241,7 @@ export class SkillshelfService {
         managed: true,
       };
       claim.copies.push(
-        this.makeClaimCopy(claim, {
+        makeClaimCopy(claim, {
           homePath: real,
           homeRealPath: real,
           managed: true,
@@ -1655,18 +1256,18 @@ export class SkillshelfService {
     }
 
     for (const claim of claimsById.values()) {
-      this.normalizeClaimCopies(claim);
+      normalizeClaimCopies(claim);
     }
 
     // 4. Respect pre-existing links in Agent roots: adopt them as projections
     // of the matching global or workspace skill (or, when they point at an
     // unknown valid skill, as a skill Home at the link target).
     for (const occurrence of occurrences) {
-      const entries = await this.loadRootEntries(occurrence.root.rootPath, rootCache);
+      const entries = await loadRootEntries(occurrence.root.rootPath, rootCache);
       const sortedEntries = [...entries.values()].sort((a, b) => a.name.localeCompare(b.name));
       for (const entry of sortedEntries) {
         if (!entry.isSymbolicLink) continue;
-        const inspection = await this.inspectLinkedDirectory(entry.path);
+        const inspection = await inspectLinkedDirectory(entry.path);
         if (inspection.kind === 'missing' || inspection.kind === 'not-directory') continue;
         if (inspection.kind === 'invalid' || !inspection.definition) continue;
         const definition = inspection.definition;
@@ -1710,7 +1311,7 @@ export class SkillshelfService {
         const globalExisting = claims.get(definition.name);
         const ownerExisting = ownerClaims?.get(definition.name);
         if (ownerExisting) {
-          if (this.findClaimCopy(ownerExisting, real)) {
+          if (findClaimCopy(ownerExisting, real)) {
             if (
               this.addActivationTarget({
                 skillId: ownerExisting.id,
@@ -1738,7 +1339,7 @@ export class SkillshelfService {
           continue;
         }
         if (inWorkspace && ownerClaims) {
-          const rowId = managedWorkspaceRowIds.get(`${occurrence.scopeKey}\u0000${definition.name}`);
+          const rowId = workspaceRowIds.get(`${occurrence.scopeKey}\u0000${definition.name}`);
           const id = rowId ?? workspaceSkillId(occurrence.scopeKey, real);
           const claim: Claim = {
             id,
@@ -1754,7 +1355,7 @@ export class SkillshelfService {
                 status: 'ready',
             statusLabel: statusLabel('ready'),
           };
-          claim.copies.push(this.makeClaimCopy(claim, { managed: false }));
+          claim.copies.push(makeClaimCopy(claim, { managed: false }));
           ownerClaims.set(claim.name, claim);
           claimsById.set(claim.id, claim);
           this.addActivationTarget({
@@ -1786,7 +1387,7 @@ export class SkillshelfService {
           statusLabel: statusLabel('ready'),
           managed: true,
         };
-        claim.copies.push(this.makeClaimCopy(claim, { managed: true }));
+        claim.copies.push(makeClaimCopy(claim, { managed: true }));
         claims.set(claim.name, claim);
         claimsById.set(claim.id, claim);
         this.ensureLocalSkillRecord(claim, nowIso);
@@ -1961,12 +1562,13 @@ export class SkillshelfService {
     }
 
     // 7. Derive effective visibility from real root directories.
-    const effective = await this.computeEffective(
+    const effective = await computeEffective(
       [...claimsById.values()],
       adapters,
       workspaces,
       activationViews,
       rootCache,
+      { display: (input) => this.display(input) },
     );
 
     const prunedIssues = pruneIssues(this.state.issues);
@@ -2158,7 +1760,7 @@ export class SkillshelfService {
         const targetLabel = this.display(targetPath);
         const skillLabel = `${skill.name}（${this.display(home)}）`;
         if (skill.ownerScope !== SCOPE_GLOBAL) {
-          const copy = await this.inspectLinkedDirectory(targetPath);
+          const copy = await inspectLinkedDirectory(targetPath);
           if (copy.kind === 'skill' && copy.definition?.name === skill.name) {
             return {
               changed: false,
@@ -2176,7 +1778,7 @@ export class SkillshelfService {
         throw new AppError('VALIDATION', '技能本体直接位于该 Agent 根目录中，无需也无法再创建投影。');
       }
       if (existingEntry.isDirectory() && skill.ownerScope !== SCOPE_GLOBAL) {
-        const copy = await this.inspectPlainDirectory(targetPath);
+        const copy = await inspectPlainDirectory(targetPath);
         if (copy.kind === 'skill' && copy.definition?.name === skill.name) {
           return {
             changed: false,
@@ -2997,7 +2599,7 @@ export class SkillshelfService {
       if (!sourceStat || !sourceStat.isDirectory() || sourceStat.isSymbolicLink()) {
         throw new AppError('CONFLICT', '技能本体已不是实体目录，无法纳入管理；请重新检查后再试。');
       }
-      const inspection = await this.inspectPlainDirectory(sourceReal);
+      const inspection = await inspectPlainDirectory(sourceReal);
       if (inspection.kind !== 'skill' || !inspection.definition || inspection.definition.name !== skill.name) {
         throw new AppError('CONFLICT', '技能本体已不是合法技能，无法纳入管理；请重新检查后再试。');
       }
@@ -5179,7 +4781,7 @@ export class SkillshelfService {
         const restoredReal = await fs.realpath(target.originalHomePath).catch(() => target.originalHomePath);
         const managed = this.restoredManagedLocation(restoredReal);
         if (!managed) continue;
-        const inspection = await this.inspectPlainDirectory(restoredReal);
+        const inspection = await inspectPlainDirectory(restoredReal);
         if (inspection.kind !== 'skill' || !inspection.definition) continue;
         const definition = inspection.definition;
         const invocation = {
