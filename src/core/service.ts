@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type {
@@ -25,7 +24,6 @@ import type {
   InstallSourceSkillsRequest,
   Issue,
   MutationResult,
-  RefreshReport,
   RefreshResult,
   RefreshTrigger,
   RemoveCustomAgentRequest,
@@ -39,7 +37,6 @@ import type {
   DeleteTrashEntryRequest,
   SkillView,
   Snapshot,
-  SourceCandidate,
   SourcePreview,
   SourcePreviewRequest,
   UpdateSettingsRequest,
@@ -75,20 +72,29 @@ import {
   disableRelation as disableRelationWithDeps,
   enableRelation as enableRelationWithDeps,
 } from './activation/relations';
+import {
+  ensureMirror,
+  installSource as installSourceWithDeps,
+  installSourceSkills as installSourceSkillsWithDeps,
+  mirrorDirFor,
+  parsedForSource,
+  previewSource as previewSourceWithDeps,
+  refreshAll as refreshAllWithDeps,
+  refreshSource as refreshSourceWithDeps,
+  removeSource as removeSourceWithDeps,
+  type SourceDeps,
+} from './sources/operations';
 import { AppError, errorMessage } from './errors';
 import {
   ensureDir,
   pathExists,
-  publishNewSkillHome,
   publishSkillHome,
   removeDirectoryLink,
   removeManagedHome,
-  type UpstreamWriteFile,
 } from './fs-ops';
 import { applyRelocationPlan, rollbackRelocationPlan, type RelocationStep } from './relocation-sequence';
 import {
   activationIssueKey,
-  jsonEqual,
   resolveIssueByKey as resolveIssueByKeyInState,
   skillIssueKey,
   sourceIssueKey,
@@ -101,34 +107,24 @@ import { getLocalDirSpecs as localDirSpecsFor, localDirViews } from './scan/disc
 import { inspectPlainDirectory } from './scan/inspection';
 import { reconcileInventory } from './scan/reconcile';
 import { buildSnapshotView } from './snapshot-view';
-import { GitClient, type GitTreeEntry } from './git';
-import {
-  parseGithubReference,
-  resolveLocator,
-  type ParsedGithubReference,
-  type ResolvedLocator,
-} from './github';
+import { GitClient } from './git';
+import type { ParsedGithubReference } from './github';
 import {
   defaultLocalDiscoveryDir,
   displayPath,
   expandHome,
   isFilesystemRoot,
   isSameOrInside,
-  isSkillName,
   isStrictlyInside,
   localSkillId,
   normalizeProjectSubdir,
   randomId,
   readableSegment,
-  repoSlug,
   samePath,
-  shortCommit,
   workspaceSkillId,
 } from './paths';
 import {
   buildManifestFromDirectory,
-  diffManifests,
-  manifestEquals,
   type Manifest,
   type SkillDefinition,
 } from './skills';
@@ -138,9 +134,6 @@ import {
   saveConfig,
   type ActivationRecord,
   type ConfigState,
-  type RemoteSkillRecord,
-  type RemoteSourceRecord,
-  type SourceCatalogRecord,
   type TrashEntryRecord,
   type TrashExtraCopyRecord,
   type WorkspaceRecord,
@@ -148,9 +141,7 @@ import {
 import {
   inspectUpstreamSkill,
   loadUpstreamSkillContents,
-  scanUpstreamSkills,
   UpstreamSkillError,
-  type UpstreamSkill,
 } from './upstream';
 
 export interface ServiceOptions {
@@ -900,707 +891,12 @@ export class SkillshelfService {
   /* Remote sources: preview, install, refresh, remove                       */
   /* ---------------------------------------------------------------------- */
 
-  private mirrorDirFor(parsed: ParsedGithubReference): string {
-    return path.join(this.gitCacheDir, repoSlug(parsed.owner, parsed.repo));
-  }
-
-  /** Pick a readable, collision-free Home path: library/<owner>--<repo>/<skill>. */
-  private async chooseRemoteHomePath(
-    source: Pick<RemoteSourceRecord, 'owner' | 'repo'>,
-    name: string,
-    pathInSource: string,
-  ): Promise<string> {
-    const sourceRoot = path.join(this.libraryDir, repoSlug(source.owner, source.repo));
-    await ensureDir(sourceRoot);
-    const taken = async (candidate: string): Promise<boolean> => {
-      if (await pathExists(candidate)) return true;
-      return this.state.remoteSkills.some((record) => samePath(record.homePath, candidate));
-    };
-    const candidates: string[] = [readableSegment(name, 'skill')];
-    if (pathInSource && pathInSource !== '.') {
-      const segments = pathInSource.split('/').filter(Boolean);
-      const parent = segments.length >= 2 ? segments[segments.length - 2] : '';
-      if (parent) candidates.push(readableSegment(`${parent}-${name}`, 'skill'));
-    }
-    for (const base of candidates) {
-      const direct = path.join(sourceRoot, base);
-      if (!(await taken(direct))) return direct;
-    }
-    const base = candidates[candidates.length - 1]!;
-    for (let index = 2; index < 1000; index += 1) {
-      const candidate = path.join(sourceRoot, `${base}-${index}`);
-      if (!(await taken(candidate))) return candidate;
-    }
-    throw new AppError('CONFLICT', `无法为技能「${name}」生成不重名的目录。`);
-  }
-
-  private catalogFromSkills(skills: UpstreamSkill[]): SourceCatalogRecord[] {
-    return skills.map((skill) => ({
-      name: skill.definition.name,
-      pathInSource: skill.pathInSource || '.',
-      description: skill.definition.description,
-      skillFile: skill.skillFile,
-    }));
-  }
-
   private summarizeBatch(results: Array<{ outcome: 'ok' | 'skipped' | 'failed' }>): BatchSummary {
     return {
       ok: results.filter((item) => item.outcome === 'ok').length,
       skipped: results.filter((item) => item.outcome === 'skipped').length,
       failed: results.filter((item) => item.outcome === 'failed').length,
     };
-  }
-
-  private async withMirrorLock<T>(mirrorDir: string, operation: () => Promise<T>): Promise<T> {
-    const previous = this.mirrorLocks.get(mirrorDir) ?? Promise.resolve();
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const tail = previous.catch(() => undefined).then(() => gate);
-    this.mirrorLocks.set(mirrorDir, tail);
-    await previous.catch(() => undefined);
-    try {
-      return await operation();
-    } finally {
-      release();
-      if (this.mirrorLocks.get(mirrorDir) === tail) this.mirrorLocks.delete(mirrorDir);
-    }
-  }
-
-  private async ensureMirror(parsed: ParsedGithubReference): Promise<string> {
-    const mirrorDir = this.mirrorDirFor(parsed);
-    await this.withMirrorLock(mirrorDir, async () => {
-      await this.git.ensureMirror(this.resolveRemoteUrl(parsed), mirrorDir);
-    });
-    return mirrorDir;
-  }
-
-  private parsedForSource(source: RemoteSourceRecord): ParsedGithubReference {
-    return {
-      owner: source.owner,
-      repo: source.repo,
-      label: source.label,
-      canonicalUrl: source.repoUrl,
-      treeSegments: null,
-    };
-  }
-
-  /** One canonical repository maps to one source, regardless of ref/subdirectory hints used when adding it. */
-  private findExistingSource(parsed: ParsedGithubReference): RemoteSourceRecord | undefined {
-    const owner = parsed.owner.toLowerCase();
-    const repo = parsed.repo.toLowerCase();
-    return this.state.sources.find(
-      (source) => source.owner.toLowerCase() === owner && source.repo.toLowerCase() === repo,
-    );
-  }
-
-  private validatePreviewInput(input: SourcePreviewRequest): void {
-    if (!input || typeof input !== 'object' || typeof input.reference !== 'string') {
-      throw new AppError('VALIDATION', '请输入 GitHub 仓库地址或 owner/repo。');
-    }
-    if (input.ref !== undefined && typeof input.ref !== 'string') {
-      throw new AppError('VALIDATION', '分支或标签名不合法。');
-    }
-  }
-
-  private async inspectRemote(
-    parsed: ParsedGithubReference,
-    input: { ref?: string },
-  ): Promise<{
-    parsed: ParsedGithubReference;
-    locator: ResolvedLocator;
-    mirrorDir: string;
-    commit: string;
-    tree: GitTreeEntry[];
-    resolvedRef: string;
-    skills: UpstreamSkill[];
-    warnings: string[];
-  }> {
-    const mirrorDir = await this.ensureMirror(parsed);
-    const [refs, head] = await Promise.all([this.git.listRefs(mirrorDir), this.git.headRef(mirrorDir)]);
-    const locator = resolveLocator(
-      parsed,
-      { ref: input.ref?.trim() ? input.ref : undefined },
-      refs,
-      head,
-    );
-    const commit = await this.git.resolveCommit(mirrorDir, locator.ref);
-    const resolvedRef = locator.ref ?? head ?? locator.resolvedRef;
-    const tree = await this.git.listTree(mirrorDir, commit);
-    // The source always covers the complete repository; a subdirectory only narrows the initial selection in the UI.
-    const scan = await scanUpstreamSkills(this.git, mirrorDir, tree);
-    return {
-      parsed,
-      locator,
-      mirrorDir,
-      commit,
-      tree,
-      resolvedRef,
-      skills: scan.skills,
-      warnings: scan.warnings,
-    };
-  }
-
-  async previewSource(input: SourcePreviewRequest): Promise<SourcePreview> {
-    this.assertInitialized();
-    this.validatePreviewInput(input);
-    const parsed = parseGithubReference(input.reference);
-    const inspected = await this.inspectRemote(parsed, { ref: input.ref });
-    const existingSource = this.findExistingSource(parsed);
-    const snapshot = this.snapshot;
-    const installedNames = new Set<string>();
-    for (const record of this.state.remoteSkills) installedNames.add(record.name);
-    const localNames = new Set(
-      (snapshot?.skills ?? []).filter((skill) => skill.ownerScope === SCOPE_GLOBAL && skill.origin === 'local').map((skill) => skill.name),
-    );
-    const candidates: SourceCandidate[] = inspected.skills.map((skill) => {
-      const name = skill.definition.name;
-      const alreadyInstalled = Boolean(
-        existingSource &&
-          this.state.remoteSkills.some(
-            (record) => record.sourceId === existingSource.id && record.name === name,
-          ),
-      );
-      let installable = true;
-      let reason: string | undefined;
-      if (alreadyInstalled) {
-        installable = false;
-        reason = '已从此来源安装';
-      } else if (installedNames.has(name)) {
-        installable = false;
-        reason = '技能库中已存在同名技能';
-      } else if (localNames.has(name)) {
-        installable = false;
-        reason = '与本地技能同名，不能覆盖';
-      }
-      return {
-        name,
-        description: skill.definition.description,
-        pathInSource: skill.pathInSource || '.',
-        skillFile: skill.skillFile,
-        alreadyInstalled,
-        installable,
-        ...(reason ? { reason } : {}),
-      };
-    });
-    return {
-      reference: input.reference.trim(),
-      repositoryLabel: parsed.label,
-      repoUrl: parsed.canonicalUrl,
-      resolvedRef: inspected.resolvedRef,
-      refLabel: inspected.resolvedRef,
-      commit: inspected.commit,
-      commitShort: shortCommit(inspected.commit),
-      candidates,
-      warnings: inspected.warnings,
-      ...(existingSource ? { existingSourceId: existingSource.id } : {}),
-    };
-  }
-
-  private async applyInstall(params: {
-    parsed: ParsedGithubReference;
-    commit: string;
-    resolvedRef: string;
-    allSkills: UpstreamSkill[];
-    selectedSkills: UpstreamSkill[];
-    prepared: Map<string, { skill: UpstreamSkill; files: UpstreamWriteFile[]; manifest: Manifest }>;
-  }): Promise<InstallSourceResult> {
-    const { parsed, commit, resolvedRef, allSkills, selectedSkills, prepared } = params;
-    return this.enqueue(async () => {
-      await this.reconcileInternal();
-      const nowIso = isoNow(this.now);
-      const existingSource = this.findExistingSource(parsed);
-      const freshSnapshot = this.snapshot as Snapshot;
-      const occupied = new Map(freshSnapshot.skills.map((skill) => [skill.name, skill]));
-      const toInstall: Array<{ name: string; skill: UpstreamSkill }> = [];
-      let alreadyCount = 0;
-      for (const skill of selectedSkills) {
-        const name = skill.definition.name;
-        const existing = occupied.get(name);
-        if (existing) {
-          if (existing.origin === 'remote' && existing.remote?.sourceId === existingSource?.id) {
-            alreadyCount += 1;
-            continue;
-          }
-          throw new AppError(
-            'CONFLICT',
-            `技能库中已存在同名技能「${name}」，为避免覆盖已保留现有内容。请先重命名或移除冲突项。`,
-          );
-        }
-        toInstall.push({ name, skill });
-      }
-
-      let sourceRecord = existingSource;
-      const createdSource = !sourceRecord;
-      if (!sourceRecord) {
-        sourceRecord = {
-          id: randomId('src', 8),
-          owner: parsed.owner,
-          repo: parsed.repo,
-          label: parsed.label,
-          repoUrl: parsed.canonicalUrl,
-          ref: null,
-          resolvedRef,
-          lastCommit: commit,
-          lastCheckedAt: nowIso,
-          lastRefreshedAt: nowIso,
-          lastStatus: 'ok',
-          catalog: this.catalogFromSkills(allSkills),
-          createdAt: nowIso,
-        };
-      }
-      const source = sourceRecord;
-      const createdHomes: string[] = [];
-      const newRecords: RemoteSkillRecord[] = [];
-      try {
-        for (const item of toInstall) {
-          const data = prepared.get(item.name);
-          if (!data) throw new AppError('INTERNAL', '缺少已准备的技能内容。');
-          const homePath = await this.chooseRemoteHomePath(source, item.name, item.skill.pathInSource || '.');
-          await publishNewSkillHome(this.libraryDir, homePath, data.files, data.manifest);
-          createdHomes.push(homePath);
-          newRecords.push({
-            id: `remote_${crypto.randomBytes(6).toString('hex')}`,
-            name: item.name,
-            description: item.skill.definition.description,
-            sourceId: source.id,
-            pathInSource: item.skill.pathInSource || '.',
-            homePath,
-            installedAt: nowIso,
-            updatedAt: nowIso,
-            appliedCommit: commit,
-            manifest: data.manifest,
-            status: 'ready',
-            localOverride: false,
-            upstreamRemoved: false,
-            lastCheckedAt: nowIso,
-            invocation: item.skill.definition.invocation,
-          });
-        }
-      } catch (error) {
-        for (const home of createdHomes) {
-          await removeManagedHome(this.libraryDir, home).catch(() => undefined);
-        }
-        throw error;
-      }
-
-      if (createdSource) this.state.sources.push(source);
-      this.state.remoteSkills.push(...newRecords);
-      source.catalog = this.catalogFromSkills(allSkills);
-      source.resolvedRef = resolvedRef;
-      source.lastCommit = commit;
-      source.lastCheckedAt = nowIso;
-      source.lastRefreshedAt = nowIso;
-      source.lastStatus = 'ok';
-      source.lastError = undefined;
-      this.pendingStateDirty = true;
-      const snapshot = await this.reconcileInternal();
-      const installedNamesResult = newRecords.map((record) => record.name);
-      let message: string;
-      if (installedNamesResult.length > 0) {
-        message = `已收录 ${installedNamesResult.length} 个技能到书架：${installedNamesResult.join('、')}。可在库存中为 Agent 启用。`;
-      } else if (alreadyCount > 0) {
-        message = '所选技能均已在书架中，没有重复收录。';
-      } else if (createdSource) {
-        message = `已添加来源「${source.label}」，暂未收录技能；可在来源页随时从完整仓库补装。`;
-      } else {
-        message = `已更新来源「${source.label}」的仓库目录。`;
-      }
-      return { snapshot, sourceId: source.id, installedNames: installedNamesResult, message };
-    });
-  }
-
-  async installSource(input: InstallSourceRequest): Promise<InstallSourceResult> {
-    this.assertInitialized();
-    this.validatePreviewInput(input);
-    if (!Array.isArray(input.selectedNames) || input.selectedNames.some((name) => typeof name !== 'string')) {
-      throw new AppError('VALIDATION', '请选择要收录的技能。');
-    }
-    const selectedNames = [...new Set(input.selectedNames.map((name) => name.trim()).filter(Boolean))];
-    for (const name of selectedNames) {
-      if (!isSkillName(name)) throw new AppError('VALIDATION', `技能名“${name}”不合法。`);
-    }
-    if (input.commit !== undefined && !/^[0-9a-f]{40,64}$/i.test(input.commit)) {
-      throw new AppError('VALIDATION', '预览提交标识不合法。');
-    }
-
-    const parsed = parseGithubReference(input.reference);
-    const inspected = await this.inspectRemote(parsed, { ref: input.ref });
-    let commit = inspected.commit;
-    if (input.commit) {
-      const pinned = await this.git.resolveCommit(inspected.mirrorDir, input.commit);
-      const pinnedTree = await this.git.listTree(inspected.mirrorDir, pinned);
-      const pinnedScan = await scanUpstreamSkills(this.git, inspected.mirrorDir, pinnedTree);
-      commit = pinned;
-      inspected.tree = pinnedTree;
-      inspected.skills = pinnedScan.skills;
-      inspected.warnings = pinnedScan.warnings;
-    }
-    const skillByName = new Map(inspected.skills.map((skill) => [skill.definition.name, skill]));
-    const selectedSkills: UpstreamSkill[] = [];
-    for (const name of selectedNames) {
-      const skill = skillByName.get(name);
-      if (!skill) {
-        throw new AppError(
-          'NOT_FOUND',
-          `在上游提交中找不到技能「${name}」，它可能刚被上游移除或改名。请重新扫描来源。`,
-        );
-      }
-      selectedSkills.push(skill);
-    }
-    const prepared = new Map<string, { skill: UpstreamSkill; files: UpstreamWriteFile[]; manifest: Manifest }>();
-    for (const skill of selectedSkills) {
-      const contents = await loadUpstreamSkillContents(this.git, inspected.mirrorDir, skill);
-      prepared.set(skill.definition.name, { skill, files: contents.files, manifest: contents.manifest });
-    }
-    return this.applyInstall({
-      parsed,
-      commit,
-      resolvedRef: inspected.resolvedRef,
-      allSkills: inspected.skills,
-      selectedSkills,
-      prepared,
-    });
-  }
-
-  /** Add more skills from a source that is already in the shelf, using its cached repository snapshot. */
-  async installSourceSkills(input: InstallSourceSkillsRequest): Promise<InstallSourceResult> {
-    this.assertInitialized();
-    if (!input || typeof input.sourceId !== 'string') throw new AppError('VALIDATION', '来源参数不合法。');
-    if (!Array.isArray(input.selectedNames) || input.selectedNames.some((name) => typeof name !== 'string')) {
-      throw new AppError('VALIDATION', '请选择要收录的技能。');
-    }
-    const selectedNames = [...new Set(input.selectedNames.map((name) => name.trim()).filter(Boolean))];
-    if (selectedNames.length === 0) throw new AppError('VALIDATION', '请至少选择一个要收录的技能。');
-    for (const name of selectedNames) {
-      if (!isSkillName(name)) throw new AppError('VALIDATION', `技能名“${name}”不合法。`);
-    }
-    const source0 = this.state.sources.find((source) => source.id === input.sourceId);
-    if (!source0) throw new AppError('NOT_FOUND', '来源不存在，可能已被移除。');
-    const parsed = this.parsedForSource(source0);
-    const mirrorDir = this.mirrorDirFor(parsed);
-    if (!(await pathExists(path.join(mirrorDir, 'HEAD')))) {
-      await this.ensureMirror(parsed);
-    }
-    const commit = source0.lastCommit ?? (await this.git.resolveCommit(mirrorDir, source0.ref));
-    const tree = await this.git.listTree(mirrorDir, commit);
-    const scan = await scanUpstreamSkills(this.git, mirrorDir, tree);
-    const byName = new Map(scan.skills.map((skill) => [skill.definition.name, skill]));
-    const selectedSkills: UpstreamSkill[] = [];
-    for (const name of selectedNames) {
-      const skill = byName.get(name);
-      if (!skill) {
-        throw new AppError('NOT_FOUND', `来源当前提交中找不到技能「${name}」，请刷新来源后重试。`);
-      }
-      selectedSkills.push(skill);
-    }
-    const prepared = new Map<string, { skill: UpstreamSkill; files: UpstreamWriteFile[]; manifest: Manifest }>();
-    for (const skill of selectedSkills) {
-      const contents = await loadUpstreamSkillContents(this.git, mirrorDir, skill);
-      prepared.set(skill.definition.name, { skill, files: contents.files, manifest: contents.manifest });
-    }
-    return this.applyInstall({
-      parsed,
-      commit,
-      resolvedRef: source0.resolvedRef,
-      allSkills: scan.skills,
-      selectedSkills,
-      prepared,
-    });
-  }
-
-  private async refreshOneSource(
-    sourceId: string,
-    _trigger: RefreshTrigger,
-  ): Promise<{ report: RefreshReport; snapshot: Snapshot } | null> {
-    const initialSource = this.state.sources.find((item) => item.id === sourceId);
-    if (!initialSource) return null;
-    const sourceCopy = { ...initialSource };
-    const parsed = this.parsedForSource(sourceCopy);
-
-    let fresh: {
-      mirrorDir: string;
-      commit: string;
-      resolvedRef: string;
-      tree: GitTreeEntry[];
-      skills: UpstreamSkill[];
-    };
-    try {
-      const mirrorDir = await this.ensureMirror(parsed);
-      const head = await this.git.headRef(mirrorDir);
-      const commit = await this.git.resolveCommit(mirrorDir, sourceCopy.ref);
-      const resolvedRef = sourceCopy.ref ?? head ?? sourceCopy.resolvedRef;
-      const tree = await this.git.listTree(mirrorDir, commit);
-      const scan = await scanUpstreamSkills(this.git, mirrorDir, tree);
-      fresh = { mirrorDir, commit, resolvedRef, tree, skills: scan.skills };
-    } catch (error) {
-      return this.enqueue(async () => {
-        const source = this.state.sources.find((item) => item.id === sourceId);
-        if (!source) return null;
-        const nowIso = isoNow(this.now);
-        const message = errorMessage(error);
-        source.lastCheckedAt = nowIso;
-        source.lastRefreshedAt = nowIso;
-        source.lastStatus = 'failed';
-        source.lastError = message;
-        this.upsertIssue(
-          {
-            key: sourceIssueKey(source.id),
-            kind: 'source-failed',
-            severity: 'error',
-            title: `无法检查来源「${source.label}」`,
-            body: `本次未改动任何技能，已有库存与激活不受影响。${message}`,
-            sourceId: source.id,
-            sourceLabel: source.label,
-            actions: [],
-          },
-          nowIso,
-        );
-        const report: RefreshReport = {
-          sourceId: source.id,
-          sourceLabel: source.label,
-          outcome: 'failed',
-          title: '无法检查来源',
-          summary: `${source.label} · ${message}`,
-          changes: [{ kind: 'failed', detail: message }],
-        };
-        this.state.lastRefreshAt = nowIso;
-        this.pendingStateDirty = true;
-        const snapshot = await this.reconcileInternal();
-        return { report, snapshot };
-      });
-    }
-
-    return this.enqueue(async () => {
-      const source = this.state.sources.find((item) => item.id === sourceId);
-      if (!source) return null;
-      const nowIso = isoNow(this.now);
-      const changes: RefreshReport['changes'] = [];
-      let updatedCount = 0;
-      let removedCount = 0;
-      let keptCount = 0;
-      let failedCount = 0;
-      let skippedCount = 0;
-      let anyAttention = false;
-      const records = this.state.remoteSkills.filter((record) => record.sourceId === sourceId);
-
-      for (const record of records) {
-        if (record.localOverride) {
-          record.lastCheckedAt = nowIso;
-          skippedCount += 1;
-          changes.push({
-            kind: 'skipped',
-            skillName: record.name,
-            detail: '已保留本地改动，自动更新暂停。',
-          });
-          continue;
-        }
-
-        let upstream: UpstreamSkill | null = null;
-        let problem: UpstreamSkillError | null = null;
-        try {
-          upstream = await inspectUpstreamSkill(this.git, fresh.mirrorDir, fresh.tree, record.pathInSource);
-        } catch (error) {
-          if (error instanceof UpstreamSkillError) problem = error;
-          else throw error;
-        }
-
-        if (problem?.reason === 'missing') {
-          record.upstreamRemoved = true;
-          record.pendingUpstreamCommit = undefined;
-          record.lastError = undefined;
-          record.lastCheckedAt = nowIso;
-          record.status = 'upstream-removed';
-          record.statusDetail = '上游已不再提供该技能；本地版本已保留，不会自动删除。';
-          removedCount += 1;
-          anyAttention = true;
-          changes.push({
-            kind: 'removed',
-            skillName: record.name,
-            detail: '上游已移除该技能；本地版本保留，相关激活不受影响。',
-          });
-          continue;
-        }
-        if (problem || !upstream) {
-          const reason = problem?.message ?? '上游技能无法读取。';
-          record.upstreamRemoved = false;
-          record.lastCheckedAt = nowIso;
-          record.lastError = reason;
-          record.pendingUpstreamCommit = undefined;
-          record.status = 'update-failed';
-          record.statusDetail = `更新失败，上一版本仍可用：${reason}`;
-          failedCount += 1;
-          anyAttention = true;
-          changes.push({ kind: 'failed', skillName: record.name, detail: reason });
-          continue;
-        }
-        if (upstream.definition.name !== record.name) {
-          record.upstreamRemoved = true;
-          record.pendingUpstreamCommit = undefined;
-          record.lastError = undefined;
-          record.lastCheckedAt = nowIso;
-          record.status = 'upstream-removed';
-          record.statusDetail = `上游同路径的技能名已变为“${upstream.definition.name}”；旧技能保留并标记为上游已移除。`;
-          removedCount += 1;
-          anyAttention = true;
-          changes.push({
-            kind: 'removed',
-            skillName: record.name,
-            detail: `上游同路径已变为其他技能（${upstream.definition.name}）；旧版本保留，不会自动替换。`,
-          });
-          continue;
-        }
-
-        let expected: Awaited<ReturnType<typeof loadUpstreamSkillContents>>;
-        try {
-          expected = await loadUpstreamSkillContents(this.git, fresh.mirrorDir, upstream);
-        } catch (error) {
-          const reason = errorMessage(error);
-          record.lastError = reason;
-          record.lastCheckedAt = nowIso;
-          record.status = 'update-failed';
-          record.statusDetail = `更新失败，上一版本仍可用：${reason}`;
-          record.upstreamRemoved = false;
-          failedCount += 1;
-          anyAttention = true;
-          changes.push({ kind: 'failed', skillName: record.name, detail: reason });
-          continue;
-        }
-
-        const current = await buildManifestFromDirectory(record.homePath).catch(() => null);
-        if (current && manifestEquals(current, expected.manifest)) {
-          const commitChanged = record.appliedCommit !== fresh.commit;
-          const nextInvocation = {
-            modelInvocable: upstream.definition.invocation.modelInvocable,
-            userInvocable: upstream.definition.invocation.userInvocable,
-            note: upstream.definition.invocation.note,
-          };
-          const metaChanged =
-            record.description !== upstream.definition.description ||
-            !jsonEqual(record.invocation, nextInvocation);
-          record.appliedCommit = fresh.commit;
-          record.manifest = expected.manifest;
-          record.description = upstream.definition.description;
-          record.invocation = nextInvocation;
-          record.upstreamRemoved = false;
-          record.lastError = undefined;
-          record.pendingUpstreamCommit = undefined;
-          record.lastCheckedAt = nowIso;
-          record.status = 'ready';
-          record.statusDetail = undefined;
-          if (commitChanged || metaChanged) record.updatedAt = nowIso;
-          continue;
-        }
-
-        const localDrift = !current || !manifestEquals(current, record.manifest);
-        const upstreamDiffersFromBaseline = !manifestEquals(expected.manifest, record.manifest);
-        if (localDrift) {
-          const conflict = upstreamDiffersFromBaseline;
-          record.status = conflict ? 'conflict' : 'drifted';
-          record.pendingUpstreamCommit = conflict ? fresh.commit : undefined;
-          record.lastCheckedAt = nowIso;
-          record.lastError = undefined;
-          record.upstreamRemoved = false;
-          record.statusDetail = conflict
-            ? '本地改动与上游更新冲突；自动更新已暂停，等待处理。'
-            : '检测到本地改动；自动更新已暂停，等待处理。';
-          keptCount += 1;
-          anyAttention = true;
-          changes.push({
-            kind: 'kept',
-            skillName: record.name,
-            detail: conflict
-              ? '本地改动与上游更新冲突，未覆盖本地内容。'
-              : '检测到本地改动，未覆盖本地内容。',
-          });
-          continue;
-        }
-
-        const oldCommit = record.appliedCommit;
-        const diff = diffManifests(record.manifest, expected.manifest);
-        const parts: string[] = [];
-        if (diff.added.length > 0) parts.push(`新增 ${diff.added.length}`);
-        if (diff.changed.length > 0) parts.push(`修改 ${diff.changed.length}`);
-        if (diff.removed.length > 0) parts.push(`删除 ${diff.removed.length}`);
-        try {
-          await publishSkillHome(this.libraryDir, record.homePath, expected.files, expected.manifest);
-          record.appliedCommit = fresh.commit;
-          record.manifest = expected.manifest;
-          record.description = upstream.definition.description;
-          record.invocation = {
-            modelInvocable: upstream.definition.invocation.modelInvocable,
-            userInvocable: upstream.definition.invocation.userInvocable,
-            note: upstream.definition.invocation.note,
-          };
-          record.updatedAt = nowIso;
-          record.lastCheckedAt = nowIso;
-          record.status = 'ready';
-          record.statusDetail = undefined;
-          record.lastError = undefined;
-          record.upstreamRemoved = false;
-          record.pendingUpstreamCommit = undefined;
-          updatedCount += 1;
-          changes.push({
-            kind: 'updated',
-            skillName: record.name,
-            detail: `已从 ${shortCommit(oldCommit)} 更新到 ${shortCommit(fresh.commit)}${
-              parts.length > 0 ? `（${parts.join('、')}）` : ''
-            }。`,
-          });
-        } catch (error) {
-          const reason = errorMessage(error);
-          record.lastError = reason;
-          record.lastCheckedAt = nowIso;
-          record.status = 'update-failed';
-          record.statusDetail = `更新失败，上一版本仍可用：${reason}`;
-          record.upstreamRemoved = false;
-          failedCount += 1;
-          anyAttention = true;
-          changes.push({ kind: 'failed', skillName: record.name, detail: reason });
-        }
-      }
-
-      source.lastCommit = fresh.commit;
-      source.resolvedRef = fresh.resolvedRef;
-      source.lastCheckedAt = nowIso;
-      source.lastRefreshedAt = nowIso;
-      source.lastStatus = anyAttention ? 'attention' : 'ok';
-      source.lastError = undefined;
-      source.catalog = this.catalogFromSkills(fresh.skills);
-      this.resolveIssueByKey(sourceIssueKey(source.id), nowIso);
-
-      const outcome: RefreshReport['outcome'] = anyAttention
-        ? 'attention'
-        : updatedCount > 0
-          ? 'updated'
-          : 'up-to-date';
-      let title: string;
-      if (failedCount > 0) title = updatedCount > 0 ? '部分技能更新失败' : '技能更新失败';
-      else if (keptCount > 0) title = '本地改动已保护';
-      else if (removedCount > 0) title = '上游技能已移除';
-      else if (updatedCount > 0) title = `${updatedCount} 个技能已更新`;
-      else title = '检查完成，无变更';
-      const summaryParts = [`${fresh.resolvedRef} @ ${shortCommit(fresh.commit)}`];
-      if (updatedCount > 0) summaryParts.push(`${updatedCount} 个已更新`);
-      if (keptCount > 0) summaryParts.push(`${keptCount} 个本地改动已保护`);
-      if (removedCount > 0) summaryParts.push(`${removedCount} 个上游已移除`);
-      if (failedCount > 0) summaryParts.push(`${failedCount} 个失败`);
-      if (skippedCount > 0) summaryParts.push(`${skippedCount} 个暂停自动更新`);
-      if (changes.length === 0) summaryParts.push('无变更');
-      const report: RefreshReport = {
-        sourceId: source.id,
-        sourceLabel: source.label,
-        outcome,
-        title,
-        summary: `${source.label} · ${summaryParts.join(' · ')}`,
-        changes,
-      };
-      this.state.lastRefreshAt = nowIso;
-      this.pendingStateDirty = true;
-      const snapshot = await this.reconcileInternal();
-      return { report, snapshot };
-    });
   }
 
   private async runRefreshJob<T>(job: () => Promise<T>): Promise<T> {
@@ -1614,87 +910,58 @@ export class SkillshelfService {
 
   private refreshChain: Promise<unknown> = Promise.resolve();
 
+  private sourceDeps(): SourceDeps {
+    return {
+      state: this.state,
+      git: this.git,
+      resolveRemoteUrl: this.resolveRemoteUrl,
+      mirrorLocks: this.mirrorLocks,
+      libraryDir: this.libraryDir,
+      gitCacheDir: this.gitCacheDir,
+      now: this.now,
+      enqueue: (operation) => this.enqueue(operation),
+      reconcile: () => this.reconcileInternal(),
+      currentSnapshot: () => this.snapshot,
+      getSnapshot: () => this.getSnapshot(),
+      scan: () => this.scan(),
+      runRefreshJob: (job) => this.runRefreshJob(job),
+      markPendingDirty: () => {
+        this.pendingStateDirty = true;
+      },
+      upsertIssue: (input, nowIso) => this.upsertIssue(input, nowIso),
+      resolveIssueByKey: (key, nowIso) => this.resolveIssueByKey(key, nowIso),
+      removeActivationRecords: (predicate, options) => this.removeActivationRecords(predicate, options),
+    };
+  }
+
+  async previewSource(input: SourcePreviewRequest): Promise<SourcePreview> {
+    this.assertInitialized();
+    return previewSourceWithDeps(this.sourceDeps(), input);
+  }
+
+  async installSource(input: InstallSourceRequest): Promise<InstallSourceResult> {
+    this.assertInitialized();
+    return installSourceWithDeps(this.sourceDeps(), input);
+  }
+
+  async installSourceSkills(input: InstallSourceSkillsRequest): Promise<InstallSourceResult> {
+    this.assertInitialized();
+    return installSourceSkillsWithDeps(this.sourceDeps(), input);
+  }
+
   async refreshAll(trigger: RefreshTrigger = 'manual'): Promise<RefreshResult> {
     this.assertInitialized();
-    return this.runRefreshJob(async () => {
-      const sourceIds = this.state.sources.map((source) => source.id);
-      if (sourceIds.length === 0) {
-        const snapshot = await this.scan();
-        return { snapshot, reports: [] };
-      }
-      const reports: RefreshReport[] = [];
-      for (const sourceId of sourceIds) {
-        const result = await this.refreshOneSource(sourceId, trigger);
-        if (result) reports.push(result.report);
-      }
-      const snapshot = await this.getSnapshot();
-      return { snapshot, reports };
-    });
+    return refreshAllWithDeps(this.sourceDeps(), trigger);
   }
 
   async refreshSource(sourceId: string, trigger: RefreshTrigger = 'manual'): Promise<RefreshResult> {
     this.assertInitialized();
-    return this.runRefreshJob(async () => {
-      if (!this.state.sources.some((source) => source.id === sourceId)) {
-        throw new AppError('NOT_FOUND', '来源不存在，可能已被移除。');
-      }
-      const result = await this.refreshOneSource(sourceId, trigger);
-      if (!result) throw new AppError('NOT_FOUND', '来源不存在，可能已被移除。');
-      return { snapshot: result.snapshot, reports: [result.report] };
-    });
+    return refreshSourceWithDeps(this.sourceDeps(), sourceId, trigger);
   }
 
   async removeSource(input: RemoveSourceRequest): Promise<MutationResult> {
     this.assertInitialized();
-    return this.enqueue(async () => {
-      const source = this.state.sources.find((item) => item.id === input?.sourceId);
-      if (!source) throw new AppError('NOT_FOUND', '来源不存在，可能已被移除。');
-      const skills = this.state.remoteSkills.filter((record) => record.sourceId === source.id);
-      const changedSkills = skills.filter(
-        (record) => record.localOverride || record.status === 'drifted' || record.status === 'conflict',
-      );
-      if (changedSkills.length > 0 && !input.force) {
-        throw new AppError(
-          'LOCAL_CHANGES_PRESENT',
-          `来源「${source.label}」中有 ${changedSkills.length} 个技能包含本地改动。移除来源会同时删除这些受管技能及其改动，请确认后再执行。`,
-          { skillNames: changedSkills.map((record) => record.name) },
-        );
-      }
-      const ids = new Set(skills.map((skill) => skill.id));
-      const cleaned = await this.removeActivationRecords(
-        (record) => ids.has(record.skillId),
-        { removeExistingLinks: true },
-      );
-      for (const skill of skills) {
-        await removeManagedHome(this.libraryDir, skill.homePath);
-      }
-      const nowIso = isoNow(this.now);
-      this.state.remoteSkills = this.state.remoteSkills.filter((record) => record.sourceId !== source.id);
-      this.state.sources = this.state.sources.filter((item) => item.id !== source.id);
-      if (cleaned.leftExistingLinks.length > 0) {
-        // Unlinked leftovers are not ours to delete; mention in the message.
-      }
-      for (const issue of this.state.issues) {
-        if (issue.status !== 'open') continue;
-        const skillRelated = issue.skillId !== undefined && ids.has(issue.skillId);
-        const sourceRelated = issue.sourceId === source.id;
-        if (skillRelated || sourceRelated) {
-          issue.status = 'resolved';
-          issue.resolvedAt = nowIso;
-          issue.updatedAt = nowIso;
-        }
-      }
-      this.resolveIssueByKey(sourceIssueKey(source.id), nowIso);
-      this.pendingStateDirty = true;
-      const snapshot = await this.reconcileInternal();
-      const names = skills.map((skill) => skill.name);
-      return {
-        snapshot,
-        message: `已移除来源「${source.label}」并卸载 ${skills.length} 个受管技能${
-          names.length > 0 ? `（${names.join('、')}）` : ''
-        }；仅删除这些受管技能的本体与投影，本地技能与未纳管文件均未触碰。`,
-      };
-    });
+    return removeSourceWithDeps(this.sourceDeps(), input);
   }
 
   /* ---------------------------------------------------------------------- */
@@ -2390,11 +1657,12 @@ export class SkillshelfService {
     if (!record0) throw new AppError('NOT_FOUND', '找不到对应的远端技能记录。');
     const source0 = this.state.sources.find((item) => item.id === record0.sourceId);
     if (!source0) throw new AppError('NOT_FOUND', '找不到对应的远端来源。');
-    const parsed = this.parsedForSource(source0);
-    const mirrorDir = this.mirrorDirFor(parsed);
+    const deps = this.sourceDeps();
+    const parsed = parsedForSource(source0);
+    const mirrorDir = mirrorDirFor(deps, parsed);
     let fetchError: unknown = null;
     try {
-      await this.ensureMirror(parsed);
+      await ensureMirror(deps, parsed);
     } catch (error) {
       fetchError = error;
     }
