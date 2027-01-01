@@ -26,7 +26,7 @@ npm ci
 | `npm run test:e2e` | 构建后用 Playwright `_electron` 跑真实 Electron E2E |
 | `npm run verify` | `lint → typecheck → test → test:e2e`；提交前的最小完整门禁 |
 | `npm run benchmark` | 500 技能/5 Agent 的启动与搜索实测，输出 JSON |
-| `npm run dist:win` | 构建 Windows NSIS 安装包 → `release/SkillShelf-Setup-0.2.0.exe` |
+| `npm run dist:win` | 构建 Windows NSIS 安装包 → `release/SkillShelf-Setup-0.3.0.exe` |
 | `npm run verify:packaged` | 隔离沙箱冒烟 `release/win-unpacked/SkillShelf.exe`；可传任意 `SkillShelf.exe` 路径 |
 | `npm run icons` | 从 `build/icon.svg` 重新生成图标/托盘资源 |
 

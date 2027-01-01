@@ -75,7 +75,7 @@ try {
     return result.data.app;
   });
   assert(info.isPackaged === true, 'Packaged app did not report app.isPackaged=true');
-  assert(info.version === '0.2.0', `Unexpected app version: ${info.version}`);
+  assert(info.version === '0.3.0', `Unexpected app version: ${info.version}`);
   assert(await page.getByText('packaged-smoke', { exact: true }).isVisible(), 'First-run inventory is missing');
 
   const bookmark = page.getByRole('button', { name: /Claude · packaged-smoke：未启用/ });

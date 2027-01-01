@@ -23,7 +23,7 @@ npm run build
 npx playwright test                 # 19 条真实 Electron E2E（smoke / catalog-flow / scope-flow / all-view / agent-registry / settings-flow / interaction-flow / window-tray / desktop-flow / remote-flow / large-shelf / adopt-upstream）
 npm run verify                      # lint → typecheck → test → test:e2e；提交前必跑
 npm run benchmark                   # 500 技能/5 Agent 性能基线 → docs/PERFORMANCE.md 对应
-npm run dist:win                    # release/SkillShelf-Setup-0.2.0.exe
+npm run dist:win                    # release/SkillShelf-Setup-0.3.0.exe
 npm run verify:packaged             # 隔离沙箱冒烟 release/win-unpacked/SkillShelf.exe
 ```
 

@@ -11,7 +11,7 @@ body:
     id: version
     attributes:
       label: SkillShelf 版本
-      placeholder: 例如 0.2.0
+      placeholder: 例如 0.3.0
     validations:
       required: true
   - type: dropdown

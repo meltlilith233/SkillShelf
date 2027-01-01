@@ -8,7 +8,7 @@
 | --- | --- |
 | 机器 | 桌面 x64 参考设备 |
 | 系统 | Windows 10（10.0.19045） |
-| 应用 | SkillShelf 0.2.0；Electron 40.10.6；生产构建（`npm run build`） |
+| 应用 | SkillShelf 0.3.0；Electron 40.10.6；生产构建（`npm run build`） |
 | 数据 | 500 个本地技能（`~/.agents/skills/bench-skill-001`…`500`，各一个 `SKILL.md`），5 个已探测 Agent（DSH、Claude Code、Codex、WorkBuddy、Cursor） |
 | 隔离 | 独立临时 home/data/userData；`SKILLSHELF_DISABLE_AUTO=1`（关闭启动后刷新/扫描计时器，只测首屏） |
 | 驱动 | Playwright `_electron`（`scripts/benchmark.mjs`） |
@@ -21,8 +21,8 @@
 
 | 启动 | 定义 | 到 app shell | 库存 DOM 就绪 | 库存完成绘制 | 预算 | 结果 |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
-| **冷启动** | 全新进程 + 全新数据目录（未清空 OS 文件缓存） | 1565 ms | 1584 ms | **1594 ms** | ≤2500 ms | 通过 |
-| **热启动** | 同环境第二次启动（配置与系统缓存已热） | 1430 ms | 1448 ms | **1460 ms** | ≤1500 ms | 通过 |
+| **冷启动** | 全新进程 + 全新数据目录（未清空 OS 文件缓存） | 1594 ms | 1612 ms | **1624 ms** | ≤2500 ms | 通过 |
+| **热启动** | 同环境第二次启动（配置与系统缓存已热） | 1525 ms | 1544 ms | **1553 ms** | ≤1500 ms | 超出 53 ms |
 
 说明：
 
@@ -36,13 +36,13 @@
 
 | 查询 | 匹配结果数 | 结果出现 | 完成绘制（elapsed） | 预算 | 结果 |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `bench-skill-417` | 1 | 4.6 ms | **19.1 ms** | ≤100 ms | 通过 |
-| `bench-skill-41` | 10 | 9.6 ms | **18.5 ms** | ≤100 ms | 通过 |
-| `bench-skill-4` | 100 | 20.6 ms | **30.3 ms** | ≤100 ms | 通过 |
-| `review`（描述命中） | 63 | 45.8 ms | **69.0 ms** | ≤100 ms | 通过 |
-| 清空搜索（回到 500 条） | 500 | 20.8 ms | **28.3 ms** | ≤100 ms | 通过 |
+| `bench-skill-417` | 1 | 8.9 ms | **22.5 ms** | ≤100 ms | 通过 |
+| `bench-skill-41` | 10 | 12.3 ms | **19.9 ms** | ≤100 ms | 通过 |
+| `bench-skill-4` | 100 | 28.9 ms | **45.9 ms** | ≤100 ms | 通过 |
+| `review`（描述命中） | 63 | 49.1 ms | **67.2 ms** | ≤100 ms | 通过 |
+| 清空搜索（回到 500 条） | 500 | 32.4 ms | **37.8 ms** | ≤100 ms | 通过 |
 
-热启动后同样查询：`bench-skill-417` 18.9 ms、`bench-skill-41` 17.9 ms、`bench-skill-4` 23.2 ms、`review` 74.0 ms。数值随机器负载有波动；多次运行的量级与结论一致（最终结果见 `scripts/benchmark.mjs` 输出）。
+热启动后同样查询：`bench-skill-417` 25.3 ms、`bench-skill-41` 19.4 ms、`bench-skill-4` 39.6 ms、`review` 68.1 ms。数值随机器负载有波动；多次运行的量级与结论一致（最终结果见 `scripts/benchmark.mjs` 输出）。
 
 ## 实现要点
 

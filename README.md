@@ -60,7 +60,7 @@ Quiet Library / Calm Control Plane：暖中性纸面、墨色文字、克制的�
 
 最新 Windows 安装包与校验和可从 [GitHub Releases](https://github.com/meltlilith233/SkillShelf/releases/latest) 下载；也可以从源码构建：
 
-仓库的本地构建产物为 **`release/SkillShelf-Setup-0.2.0.exe`**（Windows x64，NSIS 安装包；`release/` 不入库，按下方命令可复现）：
+仓库的本地构建产物为 **`release/SkillShelf-Setup-0.3.0.exe`**（Windows x64，NSIS 安装包；`release/` 不入库，按下方命令可复现）：
 
 ```powershell
 npm ci
@@ -78,10 +78,10 @@ npm run dist:win
 Linux 安装包由 CI 在 Ubuntu runner 上构建并随 Releases 发布；本地构建命令：
 
 ```bash
-npm ci && npm run dist:linux   # release/SkillShelf-0.2.0-x64.AppImage
+npm ci && npm run dist:linux   # release/SkillShelf-0.3.0-x64.AppImage
 ```
 
-Linux AppImage 需 `chmod +x` 并具备 FUSE（或 `--appimage-extract-and-run`）。macOS 打包配置位于 [electron-builder.yml](electron-builder.yml)，保留本地构建命令 `npm ci && npm run dist:mac`（`release/SkillShelf-0.2.0-<arch>.dmg / .zip`），当前 CI 不构建 macOS 产物；macOS 产物未签名/未公证，Gatekeeper 可能需要右键打开或使用 `xattr` 放行。**当前只在 Windows 上验证，Linux 与 macOS 包尚未实测**；详见[已知限制](#已知限制)。
+Linux AppImage 需 `chmod +x` 并具备 FUSE（或 `--appimage-extract-and-run`）。macOS 打包配置位于 [electron-builder.yml](electron-builder.yml)，保留本地构建命令 `npm ci && npm run dist:mac`（`release/SkillShelf-0.3.0-<arch>.dmg / .zip`），当前 CI 不构建 macOS 产物；macOS 产物未签名/未公证，Gatekeeper 可能需要右键打开或使用 `xattr` 放行。**当前只在 Windows 上验证，Linux 与 macOS 包尚未实测**；详见[已知限制](#已知限制)。
 
 ### 环境要求
 
@@ -162,8 +162,8 @@ Linux AppImage 需 `chmod +x` 并具备 FUSE（或 `--appimage-extract-and-run`�
 - `npm run lint`、`npm run typecheck`、`npm run build` 通过。
 - **181 个 Vitest 测试**全部通过：91 个单元测试（GitHub 引用解析、技能解析/Manifest、默认目录、原生矩阵格交互、停用原位可见时的受影响 Agent 名单与副本读者、范围书架与跨范围摘要派生）与 90 个集成测试（本地发现与激活、多范围独立与冲突迁移、工作区归属与同名多份副本、原位技能纳入管理与撤销、真实 Git 夹具下的远端刷新/冲突/回退/移除、完整来源目录与批量启停/移除、本地技能移除进回收站、恢复、彻底删除/清空的路径与 realpath 校验，以及扫描、校准与有效状态的表征测试）。
 - **19 条真实 Electron E2E 用例**（12 个 spec）：覆盖首装与书签启停/撤销/Inspector、行内移除进回收站与恢复/彻底删除、原位技能纳入受管库、来源目录补录与批量操作、范围视图与跨范围迁移确认、全部视图、Agent 注册表与设置持久化、键盘搜索与命令面板、窗口控制与托盘、工作区流程、远端预览/安装/刷新/冲突/漂移保护/移除、500 技能大书架虚拟化，以及采用上游版本的破坏性确认。
-- **Windows 安装包**：`npm run dist:win` 生成 `release/SkillShelf-Setup-0.2.0.exe`（约 99 MB）；静默安装到临时目录、运行已安装应用、验证 `app.isPackaged`、真实激活链接与关闭到托盘，再静默卸载并确认安装目录与快捷方式清理。
-- **性能预算**（500 个本地技能、5 个 Agent，实测见 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)）：冷启动 1.59 s（预算 ≤2.5 s）、热启动 1.46 s（预算 ≤1.5 s）；搜索得到 1/10/100/63 条结果分别耗时 19.1/18.5/30.3/69.0 ms，清空搜索 28.3 ms（预算 ≤100 ms）。
+- **Windows 安装包**：`npm run dist:win` 生成 `release/SkillShelf-Setup-0.3.0.exe`（约 99 MB）；静默安装到临时目录、运行已安装应用、验证 `app.isPackaged`、真实激活链接与关闭到托盘，再静默卸载并确认安装目录与快捷方式清理。
+- **性能预算**（500 个本地技能、5 个 Agent，实测见 [docs/PERFORMANCE.md](docs/PERFORMANCE.md)）：冷启动 1.62 s（预算 ≤2.5 s）、热启动 1.55 s（预算 ≤1.5 s，本次实测超出 53 ms）；搜索得到 1/10/100/63 条结果分别耗时 22.5/19.9/45.9/67.2 ms，清空搜索 37.8 ms（预算 ≤100 ms）。
 
 **尚未完成的验证**：验证环境无法访问 GitHub 的 Git 端点，因此没有对真实公网/私有 GitHub 仓库做在线接入测试；协议解析、镜像、刷新、冲突与失败处理全部通过**真实 `git` 命令 + 本地远端夹具**验证。私有仓库凭据逻辑完全委托给系统 Git，未用真实私有仓库验收。Linux 安装包与 macOS 本地打包未实测，真实 Agent 运行时加载也未逐项验证。这些是发布前需要在具备对应网络/平台/凭据的环境中补做的验收项。
 
@@ -196,7 +196,7 @@ npm run test            # Vitest 单元/集成测试
 npm run test:e2e        # 构建 + 19 条真实 Electron E2E
 npm run verify          # lint + typecheck + test + test:e2e
 npm run benchmark       # 500 技能启动/搜索实测
-npm run dist:win        # 生成 release/SkillShelf-Setup-0.2.0.exe
+npm run dist:win        # 生成 release/SkillShelf-Setup-0.3.0.exe
 npm run verify:packaged # 用隔离沙箱冒烟 release/win-unpacked/SkillShelf.exe
 ```
 
@@ -211,7 +211,7 @@ npm run verify:packaged # 用隔离沙箱冒烟 release/win-unpacked/SkillShelf.
 - [docs/ADAPTERS.md](docs/ADAPTERS.md) — 内置 Agent 根目录/优先级、自定义 Agent、有效状态与扩展适配器
 - [docs/PERFORMANCE.md](docs/PERFORMANCE.md) — 500 技能实测方法、结果与已知边界
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 环境、命令、编码/测试约定、提交与发布清单
-- [CHANGELOG.md](CHANGELOG.md) — 未发布、0.2.0 与 0.1.0 变更记录
+- [CHANGELOG.md](CHANGELOG.md) — 0.3.0、0.2.0 与 0.1.0 变更记录
 - [AGENTS.md](AGENTS.md) — 在本仓库工作的编码 Agent 操作简报
 - [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — 社区行为准则（Contributor Covenant 2.1）
 - [LICENSE](LICENSE) — MIT

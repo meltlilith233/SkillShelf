@@ -1,6 +1,6 @@
 {
   "name": "skillshelf",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "description": "SkillShelf — a calm, local-first control plane for multi-agent skills.",
   "author": "SkillShelf contributors",
